@@ -1,0 +1,80 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in lockstep with the version used locally (ADR-016).
+  FOUNDRY_VERSION: v1.8.4
+
+jobs:
+  fmt-build:
+    name: fmt, lint, build --sizes
+    runs-on: ubuntu-latest
+    steps:
+      # Actions are pinned by commit SHA (checkout v7.0.1, foundry-toolchain v1.9.2).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - run: make install
+      - run: make fmt-check
+      - run: make lint
+      - run: make build
+
+  test:
+    name: unit, integration, security
+    runs-on: ubuntu-latest
+    env:
+      FOUNDRY_PROFILE: ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - run: make install
+      - run: make test-unit
+      - run: make test-integration
+      - run: make test-security
+
+  invariant:
+    name: invariants (256 x 500)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - run: make install
+      - run: make test-invariant
+
+  coverage:
+    name: coverage gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - run: make install
+      - run: make coverage
+
+  snapshot:
+    name: gas snapshot check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - run: make install
+      - run: make snapshot-check
