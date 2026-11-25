@@ -25,7 +25,8 @@ import {FullMath}                from "v4-core/src/libraries/FullMath.sol";
 import {FixedPoint128}           from "v4-core/src/libraries/FixedPoint128.sol";
 import {FixedPoint96}            from "v4-core/src/libraries/FixedPoint96.sol";
 // v4-periphery
-import {LiquidityAmounts}        from "v4-periphery/src/libraries/LiquidityAmounts.sol";
+import {LiquidityAmounts}        from "v4-periphery/src/libraries/LiquidityAmounts.sol";   // getLiquidityForAmounts only
+import {SqrtPriceMath}           from "v4-core/src/libraries/SqrtPriceMath.sol";             // amounts for liquidity (valuation)
 // OZ uniswap-hooks
 import {BaseHook}                from "uniswap-hooks/src/base/BaseHook.sol";                // ⚠️ not in v4-periphery anymore
 import {CurrencySettler}         from "uniswap-hooks/src/utils/CurrencySettler.sol";

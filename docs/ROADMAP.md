@@ -26,10 +26,10 @@
 
 **Implements:** `ACCOUNTING.md §2–§10`.
 
-- [ ] `AccountingExamples.t.sol` written first with Examples 1–6 (failing).
-- [ ] `PriceMath`, `PositionValuation`, `RangeLib`, `Grading`, `Waterfall`, `EpochMath`, `BpsMath` implemented.
-- [ ] Unit + fuzz tests per `TESTING.md §3`; 100% line coverage on libraries.
-- [ ] Every division annotated with rounding direction.
+- [x] `AccountingExamples.t.sol` written first with Examples 1–6 (failing).
+- [x] `PriceMath`, `PositionValuation`, `RangeLib`, `Grading`, `Waterfall`, `EpochMath`, `BpsMath` implemented.
+- [x] Unit + fuzz tests per `TESTING.md §3`; 100% line coverage on libraries.
+- [x] Every division annotated with rounding direction.
 
 ## M2 — Curated pool: hook, vault skeleton, custody
 

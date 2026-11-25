@@ -150,6 +150,7 @@ holdfast/
 │   ├── ci/                       ← coverage gate (shell); no logic hides in the Makefile
 │   └── config/                   ← per-chain JSON configs (addresses are NEVER typed from memory)
 ├── deployments/                  ← written by deploy scripts (M9)
+├── snapshots/                    ← per-function library gas (vm.snapshotGasLastCall), committed (ADR-025)
 ├── .github/workflows/ci.yml      ← CI (ADR-016)
 ├── test/
 │   ├── unit/                     ← one file per library / contract surface

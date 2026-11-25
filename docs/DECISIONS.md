@@ -288,6 +288,33 @@ gains T-20. M3 plans the T-20 test (a low-gas first swap reverts; it does not sk
 4. **CI** checks out without submodules and runs `make install`, which initialises only the submodules the
    remappings use (non-recursive).
 
+## ADR-025 — M1 library decisions that differ from the spec text
+**Status:** Accepted (M1; pending human review)
+**Context:** Writing the libraries against the pinned sources surfaced points where the documents were wrong or
+silent. Each is recorded here and the documents were amended in the same change.
+**Decision:**
+1. **Amounts for liquidity.** `ACCOUNTING.md §3.1` named `LiquidityAmounts.getAmountsForLiquidity` in v4-periphery.
+   That function does not exist there (only `getLiquidityForAmounts`; the amounts-for-liquidity helper is in
+   v4-core's *test* utilities). `PositionValuation.amountsAt` uses v4-core's production `SqrtPriceMath` with
+   `roundUp = false`.
+2. **Deviation on square roots.** `PriceMath.deviationBps` computes `(hi − lo)(hi + lo) × BPS / oracleSqrt²` with
+   round-up at each division, because `priceX96` floors to 0 near `MIN_SQRT_PRICE`. It saturates at
+   `type(uint256).max` when spot's root is ≥ `2^64` times the oracle's; spot far *below* oracle yields at most
+   `BPS`. The result is never below the exact value and at most 1 bps above it (fuzz-verified).
+3. **In-range tracking start.** `RangeLib.track` also starts the out-of-range clock on a first update that finds the
+   tick out of range (see `ACCOUNTING.md §10`).
+4. **Benchmark range clamp.** `RangeLib.centredRange` clamps to the usable tick range and requires a non-zero
+   half-width, so settlement cannot revert at extreme prices. The upper-side clamp on `centre` is provably
+   unreachable and omitted.
+5. **Direct share formulas.** `sharesFor` / `valueFor` use `mulDiv(value, supply + V, claim + 1)` rather than
+   dividing by a pre-rounded `pps`, avoiding double rounding and `pps == 0` (ADR-022).
+6. **Chained rounding in `swapValue`.** The two chained round-ups can overstate by up to `sqrtP/2^96 + 1` units;
+   accepted because it only makes the `maxSwapBps` cap stricter.
+7. **Bond cap rounds up.** `skillCover` computes the per-period draw cap as `ceil(bond × cap / BPS)`, bounded by the
+   bond (conservative for depositors).
+8. **`snapshots/`** is a new top-level folder (per-function library gas); committed.
+**Consequences:** `ACCOUNTING.md §3.1, §3.3, §10, §12` and `V4_INTEGRATION.md §1` amended.
+
 ---
 
 ## Open questions
@@ -298,5 +325,7 @@ gains T-20. M3 plans the T-20 test (a low-gas first swap reverts; it does not sk
 | Q-2 | Reference pool on Sepolia for rebalance swaps | Deploy our own no-hook pool of the same mock pair with deep liquidity in the demo script |
 | Q-3 | Should bond accept token0 as well? | token1 only |
 | Q-4 | Per-period bond cover cap default | uncapped (`bondCoverCapBps = 10000`) |
+
+| Q-10 | ADR-023 targets `onBoundary` < 60k gas, but M1 measured a single cold `PositionValuation.freezePosition` at about 35k (`snapshots/PositionValuation.json`, includes ~0.7k call overhead), and `onBoundary` reads two positions, writes 8 slots (about 40k warm), and calls the oracle. A realistic total is well above 60k. | Keep ADR-023's mechanism unchanged. In M3 measure the real `onBoundary`, then either relax the target (e.g. < 150k with `BOUNDARY_GAS_LIMIT` ≈ 300k so the `limit / 2` test still holds) or cut reads (share the slot0/tick reads between the two positions). Decide with the M3 snapshot in hand. |
 
 Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.

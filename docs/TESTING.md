@@ -144,6 +144,10 @@ One file per threat in `SECURITY.md §3`, named `T-XX_<Name>.t.sol`, each contai
 | Contract size | every contract < 24,576 bytes |
 | Format / lint | clean |
 
+Per-function gas for the libraries is written by `test/unit/LibraryGas.t.sol` (`vm.snapshotGasLastCall`) to
+`snapshots/<Library>.json`; `Baseline.json` holds the cost of an empty external call, to subtract. The gas test is
+excluded from `make coverage` because instrumented gas differs.
+
 Coverage command: `forge coverage --ir-minimum --report lcov --no-match-path "test/fork/*"`.
 
 ---

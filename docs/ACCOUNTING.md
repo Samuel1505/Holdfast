@@ -54,8 +54,10 @@ Compared against `maxOracleDeviationBps`. Rounding up makes the check conservati
 ## 3. Position valuation — `PositionValuation.sol`
 
 ### 3.1 Principal amounts at a price
-`(a0, a1) = LiquidityAmounts.getAmountsForLiquidity(sqrtP, sqrtLower, sqrtUpper, L)` (v4-periphery,
-rounds down). **Valuation uses the oracle `sqrtP`, never spot**, so a manipulated spot price cannot move `V`/`B`.
+`(a0, a1)` from v4-core's `SqrtPriceMath.getAmount0Delta` / `getAmount1Delta` with `roundUp = false` (rounds down):
+below the range all token0 over `[sqrtLower, sqrtUpper]`, above it all token1, inside it token0 over
+`[sqrtP, sqrtUpper]` and token1 over `[sqrtLower, sqrtP]`. (v4-periphery's `LiquidityAmounts` offers only the
+inverse, amounts → liquidity; ADR-025.) **Valuation uses the oracle `sqrtP`, never spot**, so a manipulated spot price cannot move `V`/`B`.
 
 ### 3.2 Uncollected fees
 ```
@@ -68,9 +70,11 @@ Rounds down (matches v4's own fee accounting).
 ### 3.3 Benchmark range
 ```
 centre = floorToSpacing(getTickAtSqrtPrice(P), tickSpacing)
-benchLower = centre − benchmarkHalfWidthTicks
-benchUpper = centre + benchmarkHalfWidthTicks
+benchLower = max(centre − benchmarkHalfWidthTicks, minUsableTick(tickSpacing))
+benchUpper = min(centre + benchmarkHalfWidthTicks, maxUsableTick(tickSpacing))
 ```
+The clamp keeps settlement from reverting at extreme prices (rule 3); `centre` itself is raised to
+`minUsableTick` when flooring pushes it below (ADR-025).
 `benchmarkHalfWidthTicks` is a multiple of `tickSpacing` (validated at construction). The **range** is
 derived from the oracle price `P`; the **liquidity actually added** must be computed at the curated pool's
 **spot** price, because that is what the PoolManager charges:
@@ -296,6 +300,8 @@ if inRange && !newInRange: outOfRangeSince = now
 if !inRange && newInRange: outOfRangeSince = 0
 inRange = newInRange; lastUpdate = now
 ```
+A first update that finds the tick already out of range also sets `outOfRangeSince = now`; otherwise the zeroed
+initial state would read "out of range since the epoch" and a keeper would be eligible at once (ADR-025).
 Keeper eligibility: `!inRange && now − outOfRangeSince ≥ keeperDelaySeconds`.
 Note: tick changes only through swaps (and `initialize`), so updating in `afterSwap` is complete.
 
@@ -378,12 +384,12 @@ amounts depend on bond size.)
 |---|---|
 | §2.1 | `PriceMath.valueInQuote(a0, a1, sqrtP)` |
 | §2.3 | `PriceMath.deviationBps(sqrtSpot, sqrtOracle)` |
-| §3.1–3.2 | `PositionValuation.amountsAt`, `PositionValuation.uncollectedFees` |
-| §3.3 | `RangeLib.centredRange(sqrtP, tickSpacing, halfWidth)` |
-| §4 | `Grading.grade(V0, V1, B0, B1)`, `Grading.performanceFee` |
+| §3.1–3.2 | `PositionValuation.amountsAt`, `PositionValuation.uncollectedFee`, `PositionValuation.freezePosition`, `PositionValuation.valueOf` |
+| §3.3 | `RangeLib.centredRange(sqrtP, tickSpacing, halfWidth)`, `RangeLib.alignDown` |
+| §4 | `Grading.grade(V0, V1, B0, B1)`, `Grading.impliedValueEnd`, `Grading.performanceFee` |
 | §5 | `Grading.skillCover(grade, E_prev, bond, liable, capBps)` |
-| §6 | `Waterfall.allocate(D1, S0, J0, couponBps, elapsed)` |
+| §6 | `Waterfall.allocate(D1, S0, J0, couponBps, elapsed)`, `Waterfall.coupon` |
 | §7 | `RangeLib.validateRange`, `PriceMath.oracleMinOut`, `PriceMath.swapValue` |
-| §8 | `EpochMath.pps`, `EpochMath.sharesFor`, `EpochMath.valueFor`, `EpochMath.fillStable`, `EpochMath.userFilledValue`, `EpochMath.refundAmount`, `EpochMath.outflowFraction`, `EpochMath.portion` |
+| §8 | `EpochMath.pps`, `EpochMath.sharesFor`, `EpochMath.valueFor`, `EpochMath.fillStable`, `EpochMath.userFilledValue`, `EpochMath.refundAmount`, `EpochMath.outflowFraction`, `EpochMath.portion`, `EpochMath.proRata` |
 | §9.2 | `Waterfall.reconcile(aLive, s, eNew)` |
-| §10 | `RangeLib.track(state, tick, now, lower, upper)` |
+| §10 | `RangeLib.track(state, tick, now, lower, upper)`, `RangeLib.accrued(state, now)` |
