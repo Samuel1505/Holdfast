@@ -1,0 +1,373 @@
+# SPEC.md — Mechanism specification
+
+> Status: **Normative. Highest precedence.** Every behaviour of the system is defined here. Formulas
+> referenced as `A§n` live in `ACCOUNTING.md`. Parameters referenced in `monospace` are defined in
+> `PARAMETERS.md`. Keywords MUST / MUST NOT / SHOULD follow RFC 2119.
+
+---
+
+## 1. Scope
+
+This document specifies `HoldfastHook`, `HoldfastVault`, `TrancheToken`, and the `IPriceOracle`
+contract surface. It does not specify the dashboard or keeper implementation beyond the calls they make.
+
+---
+
+## 2. Definitions (short form — full list in `GLOSSARY.md`)
+
+| Symbol | Meaning | Unit |
+|---|---|---|
+| `P` | Oracle price of token0 in token1, expressed as `sqrtPriceX96` in raw token units | Q64.96 |
+| `V` | Vault strategy value: vault position amounts + uncollected fees + `strategyIdle`, valued at `P` | quote (token1 raw units) |
+| `B` | Benchmark value: benchmark position amounts + uncollected fees + `benchmarkIdle`, valued at `P` | quote |
+| `A` | Total managed assets `V + B` | quote |
+| `S`, `J` | StableLP and ActiveLP claims | quote |
+| `E` | Curator escrow (unvested performance fee) claim | quote |
+| `V0`, `B0` | `V` and `B` recorded at the start of the current period | quote |
+| `V1`, `B1` | `V` and `B` at the end of the period (from frozen quantities) | quote |
+| period | Interval `[periodStart, periodEnd)` of length `periodLength` | seconds |
+| epoch | Deposit/withdraw batch; epoch `k` is settled at the settlement that closes period `k` | — |
+
+Token ordering follows v4: `token0 < token1` by address. **token1 is the quote currency** for all value
+accounting. Deployment config MUST choose the pair so token1 is the intended quote (e.g. USDC); if the
+natural quote sorts as token0, the oracle adapter inverts and the docs/UI label accordingly
+(`V4_INTEGRATION.md §9`).
+
+---
+
+## 3. Contracts and immutables
+
+### 3.1 `HoldfastHook`
+
+Immutables: `poolManager`, `initializer`.
+Storage (set once): `vault`, `poolId`.
+Storage (vault-updated): `periodEnd` (uint64), `boundaryFiredFor` (uint64 period index),
+`activeLower`, `activeUpper` (int24), range tracking (`RangeTracking` struct, `A§10`).
+
+Permissions (MUST be exactly these; address flags mined to match):
+
+| Flag | Value |
+|---|---|
+| `beforeInitialize` | true |
+| `afterInitialize` | false |
+| `beforeAddLiquidity` | true |
+| `afterAddLiquidity` | false |
+| `beforeRemoveLiquidity` | false |
+| `afterRemoveLiquidity` | false |
+| `beforeSwap` | true |
+| `afterSwap` | true |
+| `beforeDonate` | true |
+| `afterDonate` | false |
+| all `*ReturnDelta` | false |
+
+`beforeRemoveLiquidity` is intentionally **not** used: positions are keyed by owner, so no other address
+can remove the vault's liquidity, and nobody else can hold a position (adds are gated).
+
+### 3.2 `HoldfastVault`
+
+Immutables: `poolManager`, `hook`, `token0`, `token1`, `fee`, `tickSpacing`, `benchmarkHalfWidthTicks`,
+`stableToken`, `activeToken`, `VAULT_SALT = bytes32(uint256(1))`, `BENCHMARK_SALT = bytes32(uint256(2))`.
+
+`benchmarkHalfWidthTicks` is immutable for the life of the vault: the benchmark definition MUST NOT change.
+
+### 3.3 `TrancheToken`
+
+ERC-20, 18 decimals, `mint`/`burn` callable only by the vault. Names: "Holdfast StableLP" (`hfSTABLE`),
+"Holdfast ActiveLP" (`hfACTIVE`). Standard transfers allowed (shares are composable).
+
+---
+
+## 4. Hook behaviour
+
+### 4.1 `bindVault(address vault_)`
+- MUST revert unless `msg.sender == initializer` and `vault == address(0)`.
+- Sets `vault`. Emits `VaultBound(vault_)`.
+
+### 4.2 `beforeInitialize(sender, key, sqrtPriceX96)`
+MUST revert unless all hold:
+- `sender == vault`;
+- `key.hooks == address(this)`;
+- `poolId` not yet set (one pool per hook);
+- `key.currency0` and `key.currency1` are not native (`!Currency.isAddressZero()`);
+- `key.fee` is not the dynamic-fee flag.
+Sets `poolId = key.toId()`.
+
+### 4.3 `beforeAddLiquidity(sender, key, params, hookData)`
+- MUST revert with `OnlyVaultLiquidity()` unless `sender == vault`.
+- Returns selector.
+
+### 4.4 `beforeDonate(...)`
+- MUST always revert with `DonationsDisabled()`. (A donation would credit the benchmark and distort
+  grading.)
+
+### 4.5 `beforeSwap(sender, key, params, hookData)`
+- If `block.timestamp >= periodEnd` and `boundaryFiredFor < currentPeriodIndex`:
+  - set `boundaryFiredFor = currentPeriodIndex` **before** the external call;
+  - `try IHoldfastVault(vault).onBoundary{gas: BOUNDARY_GAS_LIMIT}()` — on failure emit
+    `BoundaryCallbackFailed(periodIndex, reason)` and continue.
+- MUST NOT revert for any reason originating in the vault or oracle.
+- Returns `(selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0)`.
+
+`BOUNDARY_GAS_LIMIT` is a constant sized from gas snapshots (initial 250,000), so a misbehaving vault
+cannot grief swappers with unbounded gas.
+
+### 4.6 `afterSwap(sender, key, params, delta, hookData)`
+- Reads current tick via `StateLibrary.getSlot0`.
+- Updates range tracking against `[activeLower, activeUpper)` per `A§10` (O(1), no external calls).
+- Returns `(selector, 0)`.
+
+### 4.7 Vault-only setters
+- `setActiveRange(int24 lower, int24 upper)` — updates mirror and re-evaluates `inRange` at current tick.
+- `setPeriod(uint64 periodIndex, uint64 periodEnd)` — called at settlement.
+- All MUST revert unless `msg.sender == vault`.
+
+---
+
+## 5. Periods
+
+- Period 0 starts at vault `initialize`. `periodEnd = periodStart + periodLength`.
+- `periodLength` changes queued by owner apply from the **next** period opened after the change is due.
+- A period is **Open** until its quantities are frozen; then **Closing** until `settlePeriod()` completes.
+- Freezing happens exactly once per period, by whichever comes first:
+  1. hook `beforeSwap` on the first swap with `block.timestamp >= periodEnd` → `onBoundary()`;
+  2. `settlePeriod()` called with `block.timestamp >= periodEnd` and no freeze yet.
+- If several periods elapse with no swap and no settlement, the next settlement closes **one** period
+  covering the whole elapsed interval (period index increments by one; `periodStart` of the next period
+  is the settlement timestamp). No empty periods are created.
+
+### 5.1 `onBoundary()` (vault)
+- MUST revert unless `msg.sender == hook`.
+- MUST be idempotent per period (second call is a no-op).
+- Freezes `FrozenQuantities` (`A§3.4`): for each position — liquidity, ticks, uncollected fees computed
+  from `getFeeGrowthInside` minus position `feeGrowthInsideLast` (`A§3.2`); and `strategyIdle0/1`,
+  `benchmarkIdle0/1`; and `frozenAt = block.timestamp`.
+- Attempts `oracle.latestSqrtPrice()` via `try/catch` with a gas cap; if it returns a fresh price
+  (age ≤ `maxOracleAge`), stores `frozenPrice`; otherwise leaves it zero.
+- MUST NOT call any state-changing PoolManager function (we are inside the trader's unlock).
+- Sets state `Closing`. Emits `PeriodFrozen(periodIndex, frozenAt, frozenPrice)`.
+
+---
+
+## 6. Deposits and withdrawals
+
+All flows are asynchronous and batched by epoch. The current epoch index equals the current period index.
+
+### 6.1 `requestDeposit(Tranche t, uint256 amount0, uint256 amount1) → uint64 epoch`
+- MUST revert if `paused`, if both amounts are zero, or if the resulting pending value would exceed
+  `maxTvlQuote` at the last settlement price.
+- Pulls tokens into the PoolManager and mints 6909 claims to the vault (`ARCHITECTURE.md §5.1`).
+- Records `deposits[epoch][t][msg.sender] += (amount0, amount1)` and aggregates.
+- Emits `DepositRequested(epoch, t, user, amount0, amount1)`.
+- Deposits requested while the period is `Closing` go to the **next** epoch.
+
+### 6.2 `cancelDeposit(uint64 epoch, Tranche t)`
+- Allowed only while `epoch` is unsettled. Burns the 6909 claims and returns the tokens.
+
+### 6.3 `requestWithdraw(Tranche t, uint256 shares) → uint64 epoch`
+- Transfers `shares` of the tranche token from the user to the vault. MUST NOT be blocked by `paused`.
+- Emits `WithdrawRequested(epoch, t, user, shares)`. Same Closing rule as deposits.
+
+### 6.4 `cancelWithdraw(uint64 epoch, Tranche t)` — returns escrowed shares while unsettled.
+
+### 6.5 `claim(uint64 epoch, Tranche t)`
+For a settled epoch, settles the caller's entitlement (`A§8`):
+- deposit → mints shares for the filled part and credits a refund for the unfilled StableLP part;
+- withdrawal → pays `token0`/`token1` out of `withdrawalPayout` by burning 6909 and calling `take`.
+Each (epoch, tranche, user, side) is claimable once. Emits `Claimed`.
+
+---
+
+## 7. Curator
+
+### 7.1 Policy
+
+```solidity
+struct CuratorPolicy {
+    uint24  minWidthTicks;         // ≥ params.minRangeWidthTicks
+    uint24  maxWidthTicks;         // ≤ params.maxRangeWidthTicks
+    uint24  keeperHalfWidthTicks;  // width the keeper uses when re-centring
+    uint32  keeperDelaySeconds;    // continuous out-of-range time before keeper may act
+    bool    requireInRange;        // new range must contain the oracle tick
+}
+```
+- `setPolicy` (curator only) queues a policy that takes effect at the next period open.
+- A default policy is set at construction so the vault is functional without a curator.
+
+### 7.2 `rebalance(RebalanceParams calldata p)` — curator only
+
+```solidity
+struct RebalanceParams {
+    int24   newLower;
+    int24   newUpper;
+    bool    swapZeroForOne;
+    uint256 swapAmountIn;     // 0 = no swap
+    uint256 minAmountOut;     // curator's own bound; the vault also enforces the oracle bound
+    uint256 deadline;
+}
+```
+MUST revert unless:
+1. state `Open`, `curatorActive`, `!paused`, `block.timestamp ≤ deadline`;
+2. `block.timestamp ≥ lastRebalanceAt + rebalanceCooldown`;
+3. ticks aligned to `tickSpacing`, `newLower < newUpper`, within `TickMath` bounds;
+4. width within `[policy.minWidthTicks, policy.maxWidthTicks]`;
+5. if `policy.requireInRange`: oracle tick ∈ `[newLower, newUpper)`;
+6. oracle fresh (`maxOracleAge`) and `|spot − oracle| ≤ maxOracleDeviationBps` (`A§2.3`);
+7. `swapAmountIn × valueOf(input token) ≤ maxSwapBps × V` (`A§7`);
+8. realised swap output ≥ `max(minAmountOut, oracleMinOut)` where
+   `oracleMinOut = oracleQuote(swapAmountIn) × (1 − maxSwapSlippageBps)` (round up).
+
+Execution inside one unlock (`V4_INTEGRATION.md §6.2`):
+1. remove all vault-position liquidity (fees included in the returned delta);
+2. if `swapAmountIn > 0`, swap on `referencePoolKey` — **never on the curated pool**;
+3. compute the max liquidity for the new range from available amounts (`LiquidityAmounts`), add it;
+4. net residual deltas into `strategyIdle` via 6909 `mint`/`burn`;
+5. `hook.setActiveRange(newLower, newUpper)`; `lastRebalanceAt = block.timestamp`.
+
+Emits `Rebalanced(periodIndex, oldLower, oldUpper, newLower, newUpper, swapIn, swapOut, liquidity)`.
+
+### 7.3 Why the reference pool
+The vault is (almost) the only liquidity in the curated pool. After removing its position the pool is
+empty apart from the dust benchmark, so a swap there would execute at a catastrophic price. Rebalance
+swaps MUST route through `referencePoolKey` (a deep pool of the same pair, e.g. the canonical no-hook
+v4 pool), set by the owner with timelock, and verified to have the same currencies.
+
+### 7.4 `keeperRebalance()` — permissionless
+Eligible only when all hold: state `Open`, `!paused`; the hook reports the vault range out of range
+continuously for ≥ `policy.keeperDelaySeconds`; the oracle is fresh and within deviation; cooldown elapsed.
+Executes `rebalance` with: range centred on the oracle tick at `policy.keeperHalfWidthTicks`; no swap
+(lossless re-centre — excess token remains in `strategyIdle`). Works even when `curatorActive == false`
+(passive mode). Emits `KeeperRebalanced`.
+
+### 7.5 Bond
+- `postBond(uint256 amount1)` — anyone may post (typically the curator); held as 6909 `bond1`.
+- `requestBondWithdrawal(uint256 amount1)` — curator only; becomes executable after
+  `bondUnlockPeriods` settlements **and** only if the remaining bond ≥ `minBondBps × A`, or the curator
+  is retiring (`retire()` sets `curatorActive = false` immediately; the bond stays locked for
+  `bondUnlockPeriods` more settlements to cover losses already incurred).
+- `executeBondWithdrawal()` — pays out after the delay. Bond used for shortfalls during the delay is
+  deducted first.
+- `curatorActive` is recomputed at every settlement: `bond1 ≥ minBondBps × A` and not retired/removed.
+
+### 7.6 Curator fees
+- Performance fee accrues to `E` (escrow, unvested) at settlement when `grade > 0` and `curatorActive`.
+- Escrow from period `N` is clawable during period `N+1`'s settlement; whatever remains vests and is
+  paid in kind into `curatorPayable0/1` (`A§6`).
+- `claimCuratorFees()` transfers `curatorPayable` to the curator.
+
+### 7.7 Curator replacement
+- Owner may set a new curator only when `curatorActive == false` (retired, or bond below minimum).
+- The old curator's bond withdrawal remains subject to `bondUnlockPeriods`.
+
+---
+
+## 8. Settlement — `settlePeriod()`
+
+Permissionless. MUST revert if `block.timestamp < periodEnd`. Executes the following **in order**, in a
+single transaction, inside a single unlock.
+
+### 8.1 Freeze (if not already frozen)
+Same routine as `onBoundary()` (`§5.1`), executed by the vault itself.
+
+### 8.2 Price selection
+1. If `frozenPrice != 0` → `P = frozenPrice`.
+2. Else read the oracle; if fresh → `P = oracle`.
+3. Else if `block.timestamp − frozenAt ≤ maxOracleOutage` → revert `OracleUnavailable()` (try again later).
+4. Else → **degraded settlement** (`§8.7`).
+
+**Spot guard.** Any step that *adds* liquidity (benchmark re-centre §8.8, redeploy §8.9) requires
+`deviationBps(spot, P) ≤ maxOracleDeviationBps`; otherwise `settlePeriod()` reverts with
+`SpotDeviationTooHigh` (manipulation cannot be held across blocks cheaply, so a keeper retries next block).
+If the deviation persists beyond `maxOracleOutage` since `frozenAt`, settlement takes the degraded path,
+which adds no liquidity. Removing liquidity pro-rata (outflows) is price-independent in liquidity terms and
+needs no spot guard.
+
+### 8.3 Grade and skill result (`A§4`, `A§5`)
+- `V1`, `B1` from frozen quantities at `P`.
+- `grade = V1 − V0 × B1 / B0` (signed; `B0 == 0` → grade 0).
+- Liability is fixed at period open: `curatorLiable = curatorActive` when the period opened (`A§4.1`).
+  Retiring mid-period does not escape the current period's grade.
+- If `grade > 0` and `curatorLiable`: `fee = grade × performanceFeeBps` (round down) → new escrow `E_new`.
+- If `grade < 0` and `curatorLiable`: `loss = −grade`; cover from previous escrow `E_prev` first, then
+  from `bond1` (converted to quote 1:1 since bond is token1); bond tokens move `bond1 → strategyIdle1`.
+- If `!curatorLiable` (passive mode: keeper-run default policy), no fee and no cover.
+
+### 8.4 Waterfall (`A§6`)
+- Remaining previous escrow vests: `E_vest = E_prev − coverFromEscrow`.
+- Depositor pool `D1 = A1 + bondIn − E_new − E_vest`, where `A1 = V1 + B1`.
+- Depositor PnL `G = D1 − (S0 + J0)`.
+- Allocate per `A§6.2`: StableLP target from gains first, ActiveLP residual; losses to ActiveLP first.
+
+### 8.5 Outflows (`A§8.3`)
+Total outflow value `O = withdrawValue(S) + withdrawValue(J) + E_vest`. Fraction `f = O / (A1 + coverBond)`
+(round down; `A§8.3`).
+Remove `f` of vault-position liquidity, `f` of benchmark liquidity, `f` of each idle bucket; credit to
+`withdrawalPayout` (pro-rata between withdrawers by value) and `curatorPayable`. Burn escrowed shares.
+Update `S`, `J`.
+
+### 8.6 Inflows (`A§8.2`)
+- Value pending deposits at `P`. Mint shares at post-waterfall, post-outflow share prices.
+- Enforce `J / (S + J) ≥ minJuniorBps` after inflows: ActiveLP deposits fill first, then StableLP deposits
+  up to the cap; unfilled StableLP value is refunded (`fillRatio` stored per epoch).
+- Move filled deposit tokens: `benchmarkBps` share to `benchmarkIdle`, the rest to `strategyIdle`.
+
+### 8.7 Degraded settlement (oracle-free)
+Used only when the oracle has been unavailable for longer than `maxOracleOutage`. Guarantees rule 3
+(withdrawals are never blocked).
+- No grading, no performance fee, no bond movement, no waterfall PnL allocation.
+- Deposits for the epoch are **not** processed (they roll to the next epoch).
+- Withdrawals are paid **in kind**: tranche claim fractions use the last settled ledger
+  (`f = Σ shares × ppsLast / (S0 + J0 + E0)`), applied to liquidity and idle buckets.
+- Escrow neither vests nor is clawed (carried).
+- The benchmark is **not** re-centred (no oracle); `V0`/`B0` are recomputed at the next healthy settlement.
+- Emits `DegradedSettlement(periodIndex)`.
+
+### 8.8 Benchmark re-centre (`A§3.3`)
+- Remove all benchmark liquidity (collect fees) into `benchmarkIdle`.
+- New range: centre = `RangeLib.alignDown(TickMath.getTickAtSqrtPrice(P), tickSpacing)`,
+  `[centre − benchmarkHalfWidthTicks, centre + benchmarkHalfWidthTicks]`.
+- Add max liquidity for `benchmarkIdle` amounts at `P`; leftover stays in `benchmarkIdle`. **No swap.**
+- Rebalance the benchmark's size towards `benchmarkBps × A` only via inflows/outflows (never by trading).
+
+### 8.9 Redeploy and open next period
+- Add max liquidity from `strategyIdle` into the current vault range (no swap), if the range is valid.
+- Recompute `V0`, `B0` at `P` from live state (post all movements).
+- Recompute `curatorActive`; apply queued parameters/policy whose time has come.
+- `periodIndex += 1`, `periodStart = block.timestamp`, `periodEnd = periodStart + periodLength`.
+- `hook.setPeriod(periodIndex, periodEnd)`; `hook.setActiveRange(...)`.
+- Emits `PeriodSettled(periodIndex, P, V0, V1, B0, B1, grade, fee, coverEscrow, coverBond, S, J, E)`.
+
+### 8.10 Gap fees
+Fees accrued between `frozenAt` and settlement (including the fees of the swap that triggered the
+freeze) belong to depositors (they are in `A`) but are counted in **neither** period's grade, because
+`V0`/`B0` for the next period are measured after them. This is bounded by the settlement delay and is an
+accepted approximation (ADR-007). Curator rebalances are blocked during `Closing`, so the curator cannot
+act in the gap.
+
+---
+
+## 9. Views (non-exhaustive, all MUST exist)
+
+`currentPeriod()`, `state()`, `previewValuation()` → `(V, B, A, P)` at the current oracle price,
+`ledger()` → `(S, J, E, V0, B0)`, `sharePrice(Tranche)`, `pendingOf(user, epoch, tranche)`,
+`claimableOf(user, epoch, tranche)`, `bondInfo()`, `curatorInfo()`, `policy()`, `params()`,
+`periodRecord(uint64)` (historical grade record), `rangeStats()` (from hook: time in range).
+
+### 9.1 Period records
+Every settlement appends an immutable `PeriodRecord` (price, V0, V1, B0, B1, grade, fee, escrow cover,
+bond cover, S, J, E, inRangeSeconds, rebalanceCount). This is the curator's on-chain track record and the
+dashboard's data source.
+
+---
+
+## 10. Events and errors
+
+Every state change emits an event. The canonical list lives in `IHoldfastVault.sol` / `IHoldfastHook.sol`
+and MUST include at least: `VaultBound`, `PoolInitialized`, `DepositRequested`, `DepositCancelled`,
+`WithdrawRequested`, `WithdrawCancelled`, `Claimed`, `PeriodFrozen`, `BoundaryCallbackFailed`,
+`PeriodSettled`, `DegradedSettlement`, `Rebalanced`, `KeeperRebalanced`, `PolicyQueued`, `PolicyApplied`,
+`BondPosted`, `BondWithdrawalRequested`, `BondWithdrawn`, `BondSlashed`, `CuratorFeeAccrued`,
+`CuratorFeeClawedBack`, `CuratorFeeVested`, `CuratorFeesClaimed`, `CuratorStatusChanged`, `CuratorReplaced`,
+`ParamChangeQueued`, `ParamChangeApplied`, `Paused`, `Unpaused`.
+
+Errors are custom, named for the violated condition (`RebalanceCooldownActive(uint256 readyAt)`,
+`OracleDeviationTooHigh(uint256 deviationBps)`, ...). No revert strings.

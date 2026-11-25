@@ -1,0 +1,191 @@
+# SECURITY.md — Threat model, invariants, trust assumptions
+
+> Status: **Normative.** Every threat has an ID, a mitigation that points at spec sections, and a test that
+> proves the mitigation (`test/security/T-XX_*.t.sol`). A threat without a passing test is an open finding.
+
+---
+
+## 1. Assets at risk
+
+| Asset | Owner | Where |
+|---|---|---|
+| Depositor capital (S, J claims) | depositors | vault & benchmark positions, idle 6909 claims |
+| Pending deposits / payouts / refunds | individual users | 6909 claims, vault ledger |
+| Curator bond | curator (until slashed) | `bond1` 6909 claim |
+| Curator escrow / payable | curator | ledger claim / 6909 |
+| Integrity of the grade | everyone | frozen quantities, oracle, benchmark |
+| Liveness of swaps | traders | hook callbacks |
+| Liveness of withdrawals | depositors | settlement path |
+
+## 2. Actors and trust
+
+| Actor | Trust | Assumed capabilities |
+|---|---|---|
+| Trader / MEV searcher | none | arbitrary swaps, multi-tx sandwiches, flash loans, can be the block builder for one block |
+| Depositor | none | arbitrary deposit/withdraw timing |
+| Curator | **adversarial to depositors** | controls rebalance params and timing within bounds; may also be a keeper and a trader |
+| Keeper | none | calls permissionless functions at chosen times |
+| Owner | trusted-but-bounded | only actions in `PARAMETERS.md`, with delays |
+| Guardian | trusted-but-bounded | pause only |
+| Oracle | trusted for price within staleness/deviation bounds | may go stale or be unavailable |
+| PoolManager | fully trusted | canonical v4 |
+
+The **curator is the primary adversary** in the model: everything they can do is assumed to be done
+maliciously and must be bounded.
+
+---
+
+## 3. Threats
+
+### T-01 External liquidity in the curated pool
+*Attack:* someone adds liquidity, dilutes fees, or games the benchmark's share.
+*Mitigation:* `beforeAddLiquidity` reverts unless `sender == vault` (`SPEC §4.3`).
+*Test:* adds via `PoolModifyLiquidityTest` and v4 `PositionManager` revert.
+
+### T-02 Donation inflates the benchmark or vault
+*Attack:* `donate()` credits in-range positions; curator donates to whichever position helps the grade.
+*Mitigation:* `beforeDonate` always reverts (`SPEC §4.4`).
+*Test:* donate reverts.
+
+### T-03 Curator chooses an easy benchmark
+*Attack:* move the vault into a dead range right before the boundary so the next benchmark (if it copied
+the vault's range) earns nothing.
+*Mitigation:* benchmark range is derived only from the oracle price and the immutable half-width
+(`SPEC §8.8`). Curator rebalances are blocked in `Closing`.
+*Test:* curator parks out of range before boundary; next benchmark is still oracle-centred; grade negative.
+
+### T-04 Settlement timing optionality
+*Attack:* curator-as-keeper waits for a favourable moment to end the period.
+*Mitigation:* quantities are frozen at the **first swap after `periodEnd`** (any trader), or at the first
+`settlePeriod` call — whichever comes first. Price uses `frozenPrice` when available. Curator cannot
+rebalance after `periodEnd`. Residual optionality: if no swaps occur, the first caller freezes; price is
+the oracle's at that time — bounded by oracle update cadence. (ADR-006)
+*Test:* curator delays settlement; grade equals grade computed at freeze.
+
+### T-05 Spot manipulation of valuation
+*Attack:* push spot to inflate `V1` relative to `B1` (different compositions) at freeze time.
+*Mitigation:* valuation uses the oracle price only (`A§3.1`). Spot never enters `V`/`B`.
+*Test:* large swap before freeze; `V1`, `B1` unchanged vs control.
+
+### T-06 Rebalance at a manipulated price (curator self-sandwich)
+*Attack:* curator pushes spot, rebalances (adds liquidity at a bad ratio), and swaps back, extracting value.
+*Mitigation:* `|spot − oracle| ≤ maxOracleDeviationBps` at rebalance; `rebalanceCooldown`; swap size cap
+`maxSwapBps`; oracle-bounded `minOut` (`SPEC §7.2`).
+*Test:* manipulated spot → revert; at the deviation edge, measure max extractable value < bound analytic.
+
+### T-07 Sandwiching settlement liquidity adds
+*Attack:* manipulate spot before `settlePeriod`, so benchmark re-centre / redeploy adds at a bad ratio.
+*Mitigation:* spot guard on any add during settlement (`SPEC §8.2`); retry next block.
+*Test:* manipulated spot → settlement reverts; healthy spot → succeeds.
+
+### T-08 Deposit/withdraw price arbitrage
+*Attack:* deposit right before a known gain or withdraw before a known loss at a stale share price.
+*Mitigation:* all flows execute at the **next** settlement at the post-waterfall price; requests made in
+`Closing` go to the following epoch (`SPEC §6`).
+*Test:* request just before freeze vs just after — both execute at the respective next settlement price.
+
+### T-09 Share price inflation / first-depositor attack
+*Attack:* manipulate `pps` while supply is tiny.
+*Mitigation:* shares minted only at settlement from oracle-valued deposits; deployer seeds ActiveLP with a
+minimum (`DEPLOYMENT.md §5`); donations impossible (T-02); direct 6909 transfers to the vault do not
+change the ledger (ledger reconciles buckets, not raw balances — excess is ignored and sweepable to
+ActiveLP only via an explicit owner `sweepUnaccounted` that itself is in `PARAMETERS.md`).
+*Test:* attacker 6909 transfer to vault does not change `pps`.
+
+### T-10 Bond escape
+*Attack:* curator withdraws bond right before a losing period settles; or retires mid-period.
+*Mitigation:* bond withdrawals delayed by `bondUnlockPeriods` settlements; liability fixed at period open
+(`A§4.1`); losses during the delay are deducted first (`SPEC §7.5`).
+*Test:* retire mid-period then lose → bond still pays.
+
+### T-11 Escrow escape
+*Attack:* take fees immediately after a lucky period, before the next period reveals losses.
+*Mitigation:* fees escrowed one full period and clawed first (`A§6.1`).
+*Test:* Example 3 in `ACCOUNTING.md`.
+
+### T-12 Swap DoS via the hook
+*Attack:* make the boundary callback revert or burn gas on every swap.
+*Mitigation:* `try/catch` with `BOUNDARY_GAS_LIMIT`; "fired" flag set before the call; `afterSwap` O(1)
+local-only (`SPEC §4.5–4.6`).
+*Test:* vault mock that reverts / loops → swaps succeed; second swap does not retry.
+
+### T-13 Withdrawal liveness
+*Attack:* oracle outage, pause, or curator inactivity traps funds.
+*Mitigation:* pause never touches withdrawals; degraded settlement path after `maxOracleOutage`
+(`SPEC §8.7`); keeper may settle permissionlessly.
+*Test:* oracle reverts forever → after outage window, withdrawal processed in kind.
+
+### T-14 Reentrancy
+*Attack:* ERC-20 callbacks or unlock re-entry during deposit/claim.
+*Mitigation:* all asset movement happens inside `unlockCallback` which verifies `msg.sender == poolManager`;
+public entrypoints set state before `unlock`; tokens are non-hook ERC-20 (no ERC-777 support claimed);
+transient reentrancy lock on public entrypoints.
+*Test:* malicious token with transfer hook attempting re-entry → reverts.
+
+### T-15 Rounding drain
+*Attack:* many tiny deposits/withdrawals to farm rounding.
+*Mitigation:* rounding rules (`A§9`) always against the claimant; residual to ActiveLP; minimum request size
+`minRequestQuote` (constant) to bound dust operations.
+*Test:* invariant — sum of all user-claimable ≤ buckets; fuzz 10k tiny flows → no value created.
+
+### T-16 Malicious reference pool
+*Attack:* owner (or compromised owner) points rebalance swaps at a manipulated pool.
+*Mitigation:* timelock; same-currency check; `oracleMinOut` on every swap means a bad pool only causes
+reverts, not losses beyond `maxSwapSlippageBps`.
+*Test:* reference pool with bad price → rebalance reverts.
+
+### T-17 Oracle manipulation / misconfiguration
+*Attack:* stale or wrong price.
+*Mitigation:* staleness (`maxOracleAge`), L2 sequencer check, decimals normalisation tested per feed,
+oracle change timelocked with a continuity check (`PARAMETERS.md §3`).
+*Residual risk:* a wrong-but-fresh oracle misgrades the curator and misvalues flows. Accepted, documented.
+
+### T-18 Gap fees attribution
+*Attack:* none direct; fairness concern — fees between freeze and settlement are graded in neither period.
+*Mitigation:* bounded by settlement delay; curator can't act in the gap (ADR-007).
+
+### T-19 Unsupported tokens
+*Attack:* fee-on-transfer or rebasing tokens break bucket accounting.
+*Mitigation:* deployment allowlist in config; deposit flow verifies `settle()` returned exactly the amount
+transferred (`paid == amount`) and reverts otherwise.
+*Test:* fee-on-transfer mock → deposit reverts.
+
+---
+
+## 4. Invariants (enforced by `test/invariant/`)
+
+| ID | Invariant |
+|---|---|
+| I-01 | Per currency: PoolManager 6909 balance of vault == sum of ledger buckets (`ARCHITECTURE §3`) |
+| I-02 | After every settlement: `S + J + E == A_live` exactly (J residual) |
+| I-03 | The curated pool's total liquidity at any tick == vault position + benchmark position contributions (no foreign liquidity) |
+| I-04 | `S` never decreases in a settlement where `J0 > loss` (StableLP absorbs last) |
+| I-05 | Curator payable + escrow only increase via `grade > 0` settlements |
+| I-06 | Bond only decreases by (a) skill-loss cover, (b) delayed withdrawal |
+| I-07 | No function callable by the curator transfers assets to any address other than the PoolManager on behalf of the vault's own positions/buckets |
+| I-08 | A withdrawal request made in epoch k is claimable after settlement k (or k+1 if requested during Closing), regardless of pause/oracle state (given time > outage) |
+| I-09 | Hook callbacks never revert for swaps (fuzzed vault/oracle states) |
+| I-10 | Share supply_t × pps_t ≤ claim_t (no over-minting) |
+| I-11 | Benchmark range at period open is always oracle-centred with the immutable half-width |
+| I-12 | Sum of user claimable payouts per epoch ≤ epoch payout bucket |
+
+---
+
+## 5. Known limitations (documented, accepted)
+
+- Oracle correctness is trusted within bounds.
+- Gap fees are ungraded (bounded).
+- The benchmark is a dust position; at very small `benchmarkBps` and tiny TVL, fee rounding adds noise to
+  the grade. `benchmarkBps` lower bound and a minimum benchmark liquidity guard mitigate this.
+- In-kind withdrawals deliver the vault's current composition, not a chosen token.
+- Single curator per vault.
+
+---
+
+## 6. Pre-submission review checklist
+
+- [ ] Every T-XX has a passing test.
+- [ ] Every I-XX in invariant suite at ≥ 256 runs × 500 depth.
+- [ ] Slither run, all findings triaged in `docs/DECISIONS.md` (accepted/fixed).
+- [ ] No `tx.origin`, no `delegatecall`, no `selfdestruct`, no unchecked external call results.
+- [ ] All privileged functions match `PARAMETERS.md` exactly.

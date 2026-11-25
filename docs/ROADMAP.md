@@ -1,0 +1,117 @@
+# ROADMAP.md — Milestones in build order
+
+> Work strictly in order. Each milestone lists the spec it implements, the files it touches, and acceptance
+> criteria. Tick a box only when the criterion is demonstrably met (test name or command output).
+> A milestone is accepted only when **all** its boxes are ticked and `make fmt build test snapshot-check` passes.
+
+---
+
+## M0 — Scaffold and tooling
+
+**Implements:** `CLAUDE.md §5–7`, `CONVENTIONS.md`.
+
+- [ ] `forge init` layout matching `CLAUDE.md §5`; submodules pinned (v4-core, v4-periphery, uniswap-hooks,
+      openzeppelin-contracts); commits recorded in ADR-014.
+- [ ] `foundry.toml` profiles: `default`, `ci` (fuzz 10k), `invariant` (256 × 500), `fork`; `via_ir = true`,
+      `evm_version = "cancun"`, `solc = "0.8.26"`, fmt config per CONVENTIONS §1.
+- [ ] `remappings.txt` with `v4-core/`, `v4-periphery/`, `uniswap-hooks/`, `@openzeppelin/`.
+- [ ] `Makefile` with every target in `CLAUDE.md §7` (fork/deploy targets may be stubs that print "M9").
+- [ ] CI workflow (GitHub Actions): fmt-check, build --sizes, test, coverage gate, snapshot-check.
+- [ ] `.env.example`, `script/config/anvil.json`, `script/config/unichain-sepolia.json` (addresses blank, TODO(human)).
+- [ ] `src/types/HoldfastTypes.sol` and all interfaces with full NatSpec, events, errors (no implementation).
+
+## M1 — Math libraries
+
+**Implements:** `ACCOUNTING.md §2–§10`.
+
+- [ ] `AccountingExamples.t.sol` written first with Examples 1–6 (failing).
+- [ ] `PriceMath`, `PositionValuation`, `RangeLib`, `Grading`, `Waterfall`, `EpochMath`, `BpsMath` implemented.
+- [ ] Unit + fuzz tests per `TESTING.md §3`; 100% line coverage on libraries.
+- [ ] Every division annotated with rounding direction.
+
+## M2 — Curated pool: hook, vault skeleton, custody
+
+**Implements:** `SPEC.md §3, §4.1–4.4, §4.7`; `ARCHITECTURE.md §2–3`; `V4_INTEGRATION.md §2, §4–6.1`.
+
+- [ ] `HoldfastHook` with exact permissions; address mined in fixture via `HookMiner`.
+- [ ] `bindVault`, `beforeInitialize` checks, `beforeAddLiquidity` gate, `beforeDonate` revert.
+- [ ] `HoldfastVault` constructor, `initialize(sqrtPriceX96)`, `unlockCallback` dispatcher, 6909 bucket ledger.
+- [ ] Owner-only `seed(amount0, amount1)` used once at deployment to create both positions and mint seed
+      ActiveLP shares (`DEPLOYMENT.md §5`).
+- [ ] Tests: T-01, T-02; I-01 and I-03 assertions in a simple handler.
+
+## M3 — Periods, freeze, grading
+
+**Implements:** `SPEC.md §4.5, §5, §8.1–8.3, §8.8–8.10, §9.1`.
+
+- [ ] Hook `beforeSwap` boundary detection with try/catch + gas cap; `afterSwap` range tracking.
+- [ ] Vault `onBoundary` freeze (read-only, inside a trader's unlock).
+- [ ] `settlePeriod` skeleton: freeze-if-needed, price selection, spot guard, grade, benchmark re-centre,
+      redeploy, V0/B0, open next period, `PeriodRecord`.
+- [ ] `MockPriceOracle` and `IPriceOracle`.
+- [ ] Tests: T-03, T-04, T-05, T-07, T-12; integration "MultiPeriodGap".
+
+## M4 — Escrow and bond
+
+**Implements:** `SPEC.md §7.5–7.7, §8.3`; `ACCOUNTING.md §4.1, §5, §6.1`.
+
+- [ ] Escrow accrue / claw / vest / `claimCuratorFees`.
+- [ ] Bond post / cover / delayed withdrawal / retire / replace; `curatorActive` and `curatorLiable` logic.
+- [ ] Tests: Examples 1–3 through real settlements; T-10, T-11; I-05, I-06.
+
+## M5 — Tranches and waterfall
+
+**Implements:** `SPEC.md §3.3, §8.4`; `ACCOUNTING.md §6, §9.2`.
+
+- [ ] `TrancheToken` ×2; vault-only mint/burn.
+- [ ] Waterfall wired into settlement; reconciliation with ActiveLP residual; `RoundingShortfall` event.
+- [ ] Tests: Examples 2 and 4 through real settlements; I-02, I-04, I-10.
+
+## M6 — Epoch flows
+
+**Implements:** `SPEC.md §6, §8.5–8.7`; `ACCOUNTING.md §8`.
+
+- [ ] `requestDeposit` / `cancelDeposit` / `requestWithdraw` / `cancelWithdraw` / `claim`.
+- [ ] Outflows (pro-rata liquidity + idle), inflows (fill ratio, min junior), refunds.
+- [ ] Degraded settlement path.
+- [ ] Tests: Example 5; T-08, T-09, T-13, T-14, T-15, T-19; I-08, I-12; integration Lifecycle, Tranches, Degraded.
+
+## M7 — Curator and keeper rebalancing
+
+**Implements:** `SPEC.md §7.1–7.4`; `V4_INTEGRATION.md §6.2`; `ACCOUNTING.md §7, §10`.
+
+- [ ] `setPolicy` (queued), `rebalance` with all checks, reference-pool swap inside unlock.
+- [ ] `keeperRebalance` with `keeperDelaySeconds`, passive mode.
+- [ ] Owner `queueReferencePool` / `applyReferencePool`.
+- [ ] Tests: T-06, T-16; integration Rebalance, KeeperRebalance; I-07, I-11.
+
+## M8 — Hardening
+
+**Implements:** `SECURITY.md`, `TESTING.md §6, §8, §9`.
+
+- [ ] Full invariant suite with all handlers, 256 × 500, zero failures.
+- [ ] All T-XX tests present and passing.
+- [ ] `ChainlinkOracleAdapter` with sequencer check + unit tests (T-17).
+- [ ] Owner timelocked params & oracle change; guardian pause; `sweepUnaccounted`.
+- [ ] Slither triaged; gas snapshot committed; contract sizes < limit; optimizer runs tuned (ADR).
+- [ ] Coverage gates met.
+
+## M9 — Deployment and demo
+
+**Implements:** `DEPLOYMENT.md`, `DEMO.md §2–4`.
+
+- [ ] `MineHookSalt.s.sol`, `Deploy.s.sol`, `Demo.s.sol`, keeper script.
+- [ ] `make anvil-demo` runs all three scenarios end to end with warps and prints a summary table.
+- [ ] Deployed and verified on Unichain Sepolia; `deployments/unichain-sepolia.json` committed;
+      addresses + tx hashes recorded in `DEPLOYMENT.md §7`.
+- [ ] Three scenarios executed on Sepolia, tx hashes recorded in `DEMO.md §5`.
+- [ ] Fork tests passing (`make test-fork`).
+
+## M10 — Evidence, dashboard, pitch
+
+**Implements:** `REPLAY.md`, `DEMO.md §6–7`, `README.md`.
+
+- [ ] `analysis/` reproduces the REPLAY table with `make replay`; `SwapReplay.t.sol` passes.
+- [ ] `app/` dashboard per `DEMO.md §6` reading Sepolia deployment.
+- [ ] `README.md`: why → what → how → v4 primitives → security → tests/coverage/gas → deployment → demo video link.
+- [ ] Pitch deck and 3-minute demo recording.
