@@ -154,7 +154,7 @@ we only import and do not copy core contracts.
 **Consequences:** M0 interfaces are the ABI that M2+ must keep; `test/unit/InterfaceSurface.t.sol` pins it.
 
 ## ADR-017 — Hook boundary uses a `boundaryFired` flag, not `boundaryFiredFor`
-**Status:** Accepted (M0; pending human review). Supersedes the `boundaryFiredFor` wording in `SPEC.md §3.1/§4.5`.
+**Status:** Accepted (M0 review). Supersedes the `boundaryFiredFor` wording in `SPEC.md §3.1/§4.5`.
 **Context:** `SPEC.md §4.5` fires the boundary when `boundaryFiredFor < currentPeriodIndex`. Period indices and
 the default of `boundaryFiredFor` both start at 0, so period 0's boundary would never fire. `ARCHITECTURE.md §5.3`
 already used a per-period boolean. Separately, `ARCHITECTURE.md §2.1` claimed "three vault-only setters"
@@ -169,7 +169,7 @@ initializer-only `bindVault`.
 `ARCHITECTURE.md`, `ACCOUNTING.md §10` amended in the same change.
 
 ## ADR-018 — Oracle interface returns `(sqrtPriceX96, updatedAt)`; the vault owns staleness
-**Status:** Accepted (M0; pending human review)
+**Status:** Accepted (M0 review)
 **Context:** `ARCHITECTURE.md §2` said the Chainlink adapter checks staleness, but `maxOracleAge` is an
 owner-tunable vault parameter (`PARAMETERS.md §2`) and `SPEC.md §5.1` says the vault compares an age to it.
 **Decision:** `IPriceOracle.latestSqrtPrice() → (uint160 sqrtPriceX96, uint64 updatedAt)`. The oracle reverts when
@@ -179,7 +179,7 @@ treats `block.timestamp − updatedAt > maxOracleAge` as unavailable.
 `updatedAt` so demos and tests can simulate staleness.
 
 ## ADR-019 — Period 0 opens at `seed`; bond is posted before `seed`
-**Status:** Accepted (M0; pending human review)
+**Status:** Accepted (M0 review)
 **Context:** `SPEC.md §5` opened period 0 at `initialize`, but `V0`/`B0` do not exist until the positions are
 created by `seed`, and `DEPLOYMENT.md §4` posted the bond *after* `seed`, so `curatorActive` (bond ≥
 `minBondBps × A`) would be false at open and `curatorLiable` for period 0 would be false: the first period would
@@ -193,7 +193,7 @@ policy's `keeperHalfWidthTicks` centred on the oracle tick (the owner chooses no
 Revert `SeedTooSmall` guards the minimum.
 
 ## ADR-020 — A wiped tranche (`claim == 0`, `supply > 0`) refunds deposits instead of minting
-**Status:** Accepted (M0; pending human review)
+**Status:** Superseded by ADR-022
 **Context:** `ACCOUNTING.md Example 4` ends with `J1 = 0` while ActiveLP shares are still outstanding, so
 `pps_J = 0`. Minting at `pps = 0` divides by zero in `EpochMath.sharesFor`, which would revert `settlePeriod()`
 and therefore block withdrawals (violating `CLAUDE.md` rule 3).
@@ -205,7 +205,7 @@ wiped ActiveLP therefore requires the owner to deploy a fresh vault instance (co
 **Consequences:** `ACCOUNTING.md §8.1/§8.2`, `SPEC.md §8.6` amended. A dedicated `EpochMath` fuzz case is required in M1.
 
 ## ADR-021 — Degraded settlement rolls pending deposits forward by alias, not by rewriting records
-**Status:** Accepted (M0; pending human review)
+**Status:** Accepted (M0 review)
 **Context:** `SPEC.md §8.7` says deposits "roll to the next epoch" in degraded settlement, but per-user deposit
 records are keyed by epoch, and rewriting them is O(users).
 **Decision:** The vault stores `rolledTo[epoch]` for each epoch whose deposits were not processed. Claims and
@@ -213,6 +213,80 @@ cancels for epoch `k` follow the alias chain to the epoch that eventually settle
 are carried unchanged. Withdrawal requests are always processed in degraded settlement and never roll.
 **Consequences:** O(1) rollover, O(chain length) lookups bounded by consecutive degraded periods. Amends
 `SPEC.md §6, §8.7`.
+
+## ADR-022 — Virtual-offset share pricing replaces refund-on-wipe (supersedes ADR-020)
+**Status:** Accepted (M0 review)
+**Context:** ADR-020 refunded deposits into a tranche whose claim is zero while shares are outstanding. That
+made ActiveLP recapitalisation impossible after a wipe-out, forcing a new vault. The underlying problem is
+that `pps = claim / supply` is 0 (or undefined) in that state.
+**Decision:** Share pricing uses the ERC-4626 virtual-offset construction with constants
+`SHARE_DECIMALS_OFFSET = 6` and `VIRTUAL_SHARES = 10 ** SHARE_DECIMALS_OFFSET`:
+
+```
+valueFor(shares, claim, supply)  = mulDiv(shares, claim + 1, supply + VIRTUAL_SHARES)      (round DOWN)
+sharesFor(value,  claim, supply) = mulDiv(value,  supply + VIRTUAL_SHARES, claim + 1)      (round DOWN)
+pps(claim, supply)               = mulDiv(claim + 1, PPS_SCALE, supply + VIRTUAL_SHARES)   (round DOWN, display)
+```
+`pps` is quote units per share-wei scaled by `PPS_SCALE = 1e18`. An empty tranche has `pps = 1e18 / 1e6`, so one
+raw quote unit mints `1e6` share-wei. `sharesFor`/`valueFor` are the canonical forms and are used for minting and
+payouts; `pps` is for views only, because it can floor to 0 for a very large wiped supply, so the per-epoch record
+stores `claim` and `supply` (post-waterfall, post-outflow), not `pps`.
+- **Why 6.** The offset multiplies the cost of a share-inflation (donation) attack by `10**6`, makes the virtual
+  `+1` claim worth at most `1/10**6` of a share-wei per share, and keeps `supply * 10**6` far below `2**256` for
+  any realistic quote token (18-decimal tokens included). A larger offset only costs headroom; a smaller one
+  weakens the dilution bound. Donations are already impossible (T-02) and the ledger ignores raw 6909
+  transfers (T-09), so this is defence in depth, not the only barrier.
+- **Wiped tranche.** With `claim = 0`, `supply > 0`: `pps` is small but positive, deposits mint shares, and new
+  depositors own `value / (value + 1)` of the claim up to a dilution of old (worthless) holders bounded by
+  `1/10**6` per share-wei. ActiveLP recapitalisation works without a new vault.
+- **Rounding.** Mint rounds down, payout rounds down, so `valueFor` over all outstanding shares is `<= claim`
+  (I-10). The `+1` and `+VIRTUAL_SHARES` terms leave a bounded residue in the claim, which accrues to the
+  residual claimant.
+- **Refunds** remain only for StableLP min-junior partial fills (`ACCOUNTING.md §8.2`).
+**Consequences:** `ACCOUNTING.md §8.1–§8.3`, `SPEC.md §8.6`, `SECURITY.md` T-09 and `TESTING.md §3` amended.
+`EpochMath` must be total (never revert on `claim == 0` or `supply == 0`).
+
+## ADR-023 — Boundary callback: gas budget, storage layout, and gas-griefing guard (resolves Q-5)
+**Status:** Accepted (M0 review)
+**Context:** The freeze runs inside the trader's `beforeSwap` under a gas cap. If the callee runs out of gas the
+fired flag is already set, so the freeze silently fails and the first `settlePeriod` caller chooses the freeze
+moment, defeating ADR-006. A swapper who controls the gas limit can force this.
+**Decision:**
+1. **Storage.** `FrozenQuantities` slots are never zeroed or deleted. Validity is a stored `periodIndex`
+   (`FrozenQuantities.periodIndex == currentPeriodIndex` means frozen for this period). `seed` writes every slot
+   once with a non-zero placeholder so every later freeze is a 5k non-zero→non-zero write, not a 20k first write.
+   Ticks are packed with liquidity (`int24, int24, uint128` in one slot); fees and idle balances are `uint128`
+   pairs (the vault reverts via `SafeCast` if a balance exceeds `uint128`, which v4 itself cannot exceed).
+   The struct occupies 8 slots.
+2. **Budget.** Target `onBoundary` < 60,000 gas in steady state. `BOUNDARY_GAS_LIMIT` is sized in M3 from the gas
+   snapshot with 2× headroom; M3 adds a test asserting `onBoundary` gas `< BOUNDARY_GAS_LIMIT / 2`. The initial
+   documented value stays 250,000 until then.
+3. **Gas guard (T-20).** Before the `try`, the hook requires
+   `gasleft() >= BOUNDARY_GAS_LIMIT * 64 / 63 + BOUNDARY_GAS_RESERVE` (the `64/63` term accounts for EIP-150's
+   63/64 forwarding rule so the callee really receives `BOUNDARY_GAS_LIMIT`; the reserve covers the rest of
+   `beforeSwap`, the `catch` path and `afterSwap`). Otherwise it reverts `InsufficientGasForBoundary()`.
+   `BOUNDARY_GAS_RESERVE` starts at 50,000 and is re-sized in M3.
+4. **Carve-out from rule 4.** This revert depends only on the gas the swapper supplied, never on vault, oracle or
+   pool state, and occurs only on the one swap per period that would fire the boundary. Estimators and routers
+   that simulate the transaction obtain a sufficient limit automatically. `CLAUDE.md` rule 4 is clarified.
+**Consequences:** `IHoldfastHook` gains `InsufficientGasForBoundary` and `BOUNDARY_GAS_RESERVE()`. `SECURITY.md`
+gains T-20. M3 plans the T-20 test (a low-gas first swap reverts; it does not skip the freeze).
+
+## ADR-024 — M0 review follow-ups: rule 3 wording, config templates, chain id
+**Status:** Accepted (M0 review)
+**Decision:**
+1. **Rule 3** reads "never indefinitely blocked": a queued withdrawal is processed at the next settlement, or
+   within `maxOracleOutage` under oracle failure. `maxOracleOutage` maximum is lowered from 7 days to 3 days
+   (`PARAMETERS.md §2`). This resolves Q-7; I-08 and ADR-011 already assumed `time > outage`.
+2. **Unichain Sepolia chain id is 1301** (official Unichain docs). Set in `script/config/unichain-sepolia.json`
+   and `DEPLOYMENT.md §1`. This resolves Q-8.
+3. **Config templates** carry `null` for every value a human must source; `_TODO(human)` keys are removed.
+   `script/ci/check-config.sh <file>` fails if a required field is `null` or empty and is wired into the
+   deploy and demo targets, so a template can never be deployed from by accident. Fields that are conditional
+   (tokens when `deployMockTokens`, the PoolManager on anvil, oracle feeds when the oracle is a mock) are
+   exempt. This resolves Q-9.
+4. **CI** checks out without submodules and runs `make install`, which initialises only the submodules the
+   remappings use (non-recursive).
 
 ---
 
@@ -224,8 +298,5 @@ are carried unchanged. Withdrawal requests are always processed in degraded sett
 | Q-2 | Reference pool on Sepolia for rebalance swaps | Deploy our own no-hook pool of the same mock pair with deep liquidity in the demo script |
 | Q-3 | Should bond accept token0 as well? | token1 only |
 | Q-4 | Per-period bond cover cap default | uncapped (`bondCoverCapBps = 10000`) |
-| Q-5 | Is `BOUNDARY_GAS_LIMIT = 250,000` enough for `onBoundary`? The freeze writes about ten storage slots (≈ 20k gas each when first written). If it runs out of gas the freeze silently falls back to `settlePeriod`, which loses the ADR-006 guarantee. | Keep 250,000 as the documented initial value; in M3 pack `FrozenQuantities` tightly, never zero its slots between periods (5k instead of 20k per slot), and size the constant from a gas snapshot. Raise it only with an ADR that bounds the swap-path grief. |
-| Q-6 | How do the tranche tokens learn the vault address when the vault holds them as immutables (`DEPLOYMENT.md §4` step 5)? Options: (a) vault creates both tokens in its constructor; (b) deploy with a CREATE-nonce-predicted vault address; (c) set-once minter. | (a): the vault creates `TrancheToken` ×2 in its constructor, so no prediction or setter exists. Decide in M2/M5. |
-| Q-7 | `CLAUDE.md` rule 3 says nothing may block a withdrawal "at the next settlement", but `SPEC.md §8.2` reverts `OracleUnavailable` for up to `maxOracleOutage` (default 1 day, max 7 days) before the degraded path opens. Is a bounded delay acceptable? | Yes, as written in ADR-011 and I-08 ("given time > outage"); the delay is bounded and owner-tunable down to 1 hour. Flagged so the README states it plainly. |
-| Q-8 | Unichain Sepolia chain id: `DEPLOYMENT.md §1` says 1301 but says to verify. | `chainId` is `null` in `script/config/unichain-sepolia.json` with `TODO(human)` until confirmed from official docs. |
-| Q-9 | `TODO(human)` markers in the config templates conflict with `CLAUDE.md §3` ("no TODOs without an issue reference"). | JSON has no comments, so the marker is the `_TODO(human)` key; each marks a value only a human can source (rule 9). No `TODO` appears in Solidity. |
+
+Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.

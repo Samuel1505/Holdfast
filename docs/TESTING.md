@@ -38,7 +38,9 @@ test/
 │   ├── EpochMath.t.sol
 │   ├── BpsMath.t.sol
 │   ├── AccountingExamples.t.sol ← ACCOUNTING §11 examples 1–6, verbatim numbers
-│   ├── HoldfastHook.t.sol       ← permissions, gating, binding, range tracking (with mocked PM where needed)
+│   ├── HoldfastHook.t.sol       ← permissions, gating, binding, range tracking (with mocked PM where needed);
+│   │                               `test_setPeriod_clearsBoundaryFired` (ADR-017); `test_beforeSwap_firesOncePerPeriod`;
+│   │                               `test_onBoundary_gasBelowHalfLimit` (ADR-023)
 │   ├── TrancheToken.t.sol
 │   └── ChainlinkOracleAdapter.t.sol ← decimals 6/8/18, inversion, staleness, sequencer down/grace
 ├── integration/
@@ -78,7 +80,7 @@ test/
 | `RangeLib` | alignment for negative ticks (floor), centred range at spacing boundaries, width checks, tracking transitions |
 | `Grading` | grade sign cases, `B0 == 0`, implied rounding up, fee rounding down, liability false, cover order & caps |
 | `Waterfall` | gain < coupon, gain > coupon, loss < J, loss > J, J0 == 0, S0 == 0, exactness `S1 + J1 == D1` (fuzz) |
-| `EpochMath` | first deposit pps, fill ratio edge cases (0%, 100%, exact cap), outflow fraction ≤ 1, per-user sums ≤ totals (fuzz) |
+| `EpochMath` | virtual-offset pricing: empty tranche, wiped tranche (`claim == 0`, `supply > 0`, deposits mint and withdrawals pay ≤ claim), round-trip never profits (fuzz), `valueFor(all shares) ≤ claim` (I-10), fill ratio edge cases (0%, 100%, exact cap, wiped ActiveLP), outflow fraction ≤ 1, per-user sums ≤ totals (fuzz) |
 
 **Fuzz:** every library function has at least one `testFuzz_*` with bounded inputs (`bound()`), 10,000 runs in CI profile.
 

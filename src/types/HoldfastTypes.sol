@@ -130,6 +130,7 @@ struct RangeTracking {
 }
 
 /// @notice One position's frozen quantities (ACCOUNTING.md §3.4).
+/// @dev Slot layout (ADR-023): slot 0 = lower (24) | upper (24) | liquidity (128); slot 1 = fees0 (128) | fees1 (128).
 struct FrozenPosition {
     // ticks
     int24 lower;
@@ -138,25 +139,29 @@ struct FrozenPosition {
     // v4 liquidity units
     uint128 liquidity;
     // raw token0 units uncollected at freeze (from fee growth)
-    uint256 fees0;
+    uint128 fees0;
     // raw token1 units uncollected at freeze (from fee growth)
-    uint256 fees1;
+    uint128 fees1;
 }
 
 /// @notice Everything frozen at the period boundary, read-only with respect to the PoolManager
 ///         (SPEC.md §5.1, ACCOUNTING.md §3.4).
+/// @dev Eight storage slots, never zeroed; validity is `periodIndex` (ADR-023). Slots: vault (2), bench (2),
+///      strategyIdle pair, benchIdle pair, frozenPrice (160) | frozenAt (64), periodIndex.
 struct FrozenQuantities {
     FrozenPosition vault;
     FrozenPosition bench;
     // raw token units
-    uint256 strategyIdle0;
-    uint256 strategyIdle1;
-    uint256 benchIdle0;
-    uint256 benchIdle1;
-    // unix seconds
-    uint64 frozenAt;
+    uint128 strategyIdle0;
+    uint128 strategyIdle1;
+    uint128 benchIdle0;
+    uint128 benchIdle1;
     // oracle sqrtPriceX96 at freeze, 0 if the oracle was unavailable or stale
     uint160 frozenPrice;
+    // unix seconds
+    uint64 frozenAt;
+    // equals the current period index while these quantities are valid for it
+    uint64 periodIndex;
 }
 
 /// @notice Immutable on-chain track record of one settled period (SPEC.md §9.1).

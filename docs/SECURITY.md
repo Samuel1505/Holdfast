@@ -86,7 +86,9 @@ the oracle's at that time — bounded by oracle update cadence. (ADR-006)
 
 ### T-09 Share price inflation / first-depositor attack
 *Attack:* manipulate `pps` while supply is tiny.
-*Mitigation:* shares minted only at settlement from oracle-valued deposits; deployer seeds ActiveLP with a
+*Mitigation:* shares minted only at settlement from oracle-valued deposits; ERC-4626-style virtual offset
+(`VIRTUAL_SHARES = 10^6`, ADR-022) multiplies the cost of any inflation attack by 10^6 and keeps pricing defined
+for an empty or wiped tranche; deployer seeds ActiveLP with a
 minimum (`DEPLOYMENT.md §5`); donations impossible (T-02); direct 6909 transfers to the vault do not
 change the ledger (ledger reconciles buckets, not raw balances — excess is ignored and sweepable to
 ActiveLP only via an explicit owner `sweepUnaccounted` that itself is in `PARAMETERS.md`).
@@ -108,6 +110,17 @@ ActiveLP only via an explicit owner `sweepUnaccounted` that itself is in `PARAME
 *Mitigation:* `try/catch` with `BOUNDARY_GAS_LIMIT`; "fired" flag set before the call; `afterSwap` O(1)
 local-only (`SPEC §4.5–4.6`).
 *Test:* vault mock that reverts / loops → swaps succeed; second swap does not retry.
+
+### T-20 Boundary gas griefing
+*Attack:* a swapper (e.g. the curator) supplies just enough gas that the boundary call into the vault runs out of
+gas. The hook's fired flag is already set, so the freeze silently fails and the first `settlePeriod` caller picks
+the freeze moment, bypassing T-04.
+*Mitigation:* before the `try`, the hook requires `gasleft() >= BOUNDARY_GAS_LIMIT * 64 / 63 + BOUNDARY_GAS_RESERVE`
+and otherwise reverts `InsufficientGasForBoundary()` (ADR-023); `onBoundary` is budgeted below
+`BOUNDARY_GAS_LIMIT / 2` and its storage is never zeroed so its gas is stable. The revert depends only on the
+caller's gas, never on vault or oracle state.
+*Test:* a first swap past the boundary with too little gas reverts; with enough gas the freeze happens and a vault
+that burns all forwarded gas still cannot fail the swap.
 
 ### T-13 Withdrawal liveness
 *Attack:* oracle outage, pause, or curator inactivity traps funds.
@@ -165,7 +178,7 @@ transferred (`paid == amount`) and reverts otherwise.
 | I-07 | No function callable by the curator transfers assets to any address other than the PoolManager on behalf of the vault's own positions/buckets |
 | I-08 | A withdrawal request made in epoch k is claimable after settlement k (or k+1 if requested during Closing), regardless of pause/oracle state (given time > outage) |
 | I-09 | Hook callbacks never revert for swaps (fuzzed vault/oracle states) |
-| I-10 | Share supply_t × pps_t ≤ claim_t (no over-minting) |
+| I-10 | `valueFor(supply_t, claim_t, supply_t) ≤ claim_t` (no over-minting; ADR-022) |
 | I-11 | Benchmark range at period open is always oracle-centred with the immutable half-width |
 | I-12 | Sum of user claimable payouts per epoch ≤ epoch payout bucket |
 

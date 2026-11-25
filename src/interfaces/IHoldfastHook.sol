@@ -81,6 +81,10 @@ interface IHoldfastHook {
     /// @notice `donate` is always disabled (SPEC.md §4.4, T-02).
     error DonationsDisabled();
 
+    /// @notice The first swap past the boundary supplied too little gas for the boundary callback (T-20,
+    ///         ADR-023). Depends only on the gas the swapper provided, never on vault or oracle state.
+    error InsufficientGasForBoundary();
+
     /// @notice The mirrored range is not a valid half-open interval.
     /// @param lower Offending lower tick.
     /// @param upper Offending upper tick.
@@ -166,4 +170,8 @@ interface IHoldfastHook {
 
     /// @notice Gas forwarded to `vault.onBoundary()` from `beforeSwap` (SPEC.md §4.5).
     function BOUNDARY_GAS_LIMIT() external view returns (uint256);
+
+    /// @notice Gas that must remain after the boundary call's forwarded gas, for the rest of the swap
+    ///         (ADR-023).
+    function BOUNDARY_GAS_RESERVE() external view returns (uint256);
 }

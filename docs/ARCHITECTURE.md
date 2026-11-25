@@ -29,7 +29,7 @@
 |---|---|---|---|
 | `HoldfastHook` | v4 hook (`BaseHook` from OZ uniswap-hooks) | Permissions; liquidity & donate gating; period boundary detection; snapshot trigger; vault range mirror; time-in-range tracking | No |
 | `HoldfastVault` | `IUnlockCallback`, `Ownable2Step` | Owns both positions; ERC-6909 custody; tranche ledger; epochs; settlement; curator rebalances; keeper policy; bond; escrow; parameters | No |
-| `TrancheToken` ×2 | ERC-20 | Share tokens `hfSTABLE` and `hfACTIVE`; mint/burn restricted to vault | No |
+| `TrancheToken` ×2 | ERC-20 | Share tokens `hfSTABLE` and `hfACTIVE`; deployed by the vault's constructor; mint/burn restricted to the vault (immutable minter) | No |
 | `ChainlinkOracleAdapter` | `IPriceOracle` | Chainlink feed → `(sqrtPriceX96, updatedAt)` in raw token units; validity; L2 sequencer check. The vault applies `maxOracleAge` (ADR-018) | No |
 | `MockPriceOracle` | `IPriceOracle` | Testnet/demo price source, owner-settable | No (demo only) |
 

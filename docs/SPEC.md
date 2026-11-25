@@ -66,14 +66,14 @@ can remove the vault's liquidity, and nobody else can hold a position (adds are 
 ### 3.2 `HoldfastVault`
 
 Immutables: `poolManager`, `hook`, `token0`, `token1`, `fee`, `tickSpacing`, `benchmarkHalfWidthTicks`,
-`stableToken`, `activeToken`, `minRequestQuote`, `minBenchmarkLiquidity`, `VAULT_SALT = bytes32(uint256(1))`,
+`stableToken`, `activeToken` (deployed by the vault's constructor), `minRequestQuote`, `minBenchmarkLiquidity`, `VAULT_SALT = bytes32(uint256(1))`,
 `BENCHMARK_SALT = bytes32(uint256(2))`. The oracle and reference pool are *not* immutable (`PARAMETERS.md §3`).
 
 `benchmarkHalfWidthTicks` is immutable for the life of the vault: the benchmark definition MUST NOT change.
 
 ### 3.3 `TrancheToken`
 
-ERC-20, 18 decimals, `mint`/`burn` callable only by the vault; `burn(amount)` burns only the vault's own
+ERC-20, 18 decimals, created by the vault in its constructor with the vault as immutable minter; `mint`/`burn` callable only by the vault; `burn(amount)` burns only the vault's own
 balance (the withdrawal escrow; ADR-016). Names: "Holdfast StableLP" (`hfSTABLE`),
 "Holdfast ActiveLP" (`hfACTIVE`). Standard transfers allowed (shares are composable).
 
@@ -104,14 +104,18 @@ Sets `poolId = key.toId()`.
 
 ### 4.5 `beforeSwap(sender, key, params, hookData)`
 - If `periodEnd != 0`, `!boundaryFired`, and `block.timestamp >= periodEnd`:
+  - require `gasleft() >= BOUNDARY_GAS_LIMIT * 64 / 63 + BOUNDARY_GAS_RESERVE`, else revert
+    `InsufficientGasForBoundary()` (T-20, ADR-023). This is the only revert on the swap path and depends solely
+    on the gas the swapper supplied;
   - set `boundaryFired = true` **before** the external call;
   - `try IHoldfastVault(vault).onBoundary{gas: BOUNDARY_GAS_LIMIT}()` — on failure emit
     `BoundaryCallbackFailed(periodIndex, reason)` and continue.
-- MUST NOT revert for any reason originating in the vault or oracle.
+- MUST NOT revert for any reason originating in the vault or oracle; the gas check above is the sole exception.
 - Returns `(selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0)`.
 
-`BOUNDARY_GAS_LIMIT` is a constant sized from gas snapshots (initial 250,000), so a misbehaving vault
-cannot grief swappers with unbounded gas.
+`BOUNDARY_GAS_LIMIT` is a constant sized from gas snapshots with 2× headroom (initial 250,000), so a misbehaving
+vault cannot grief swappers with unbounded gas. `BOUNDARY_GAS_RESERVE` (initial 50,000) covers the rest of the
+swap. Both are re-sized in M3 (ADR-023).
 
 ### 4.6 `afterSwap(sender, key, params, delta, hookData)`
 - Reads current tick via `StateLibrary.getSlot0`.
@@ -145,7 +149,7 @@ cannot grief swappers with unbounded gas.
 ### 5.1 `onBoundary()` (vault)
 - MUST revert unless `msg.sender == hook`.
 - MUST be idempotent per period (second call is a no-op).
-- Freezes `FrozenQuantities` (`A§3.4`): for each position — liquidity, ticks, uncollected fees computed
+- Freezes `FrozenQuantities` (`A§3.4`), never zeroing storage; validity is the stored `periodIndex` (ADR-023): for each position — liquidity, ticks, uncollected fees computed
   from `getFeeGrowthInside` minus position `feeGrowthInsideLast` (`A§3.2`); and `strategyIdle0/1`,
   `benchmarkIdle0/1`; and `frozenAt = block.timestamp`.
 - Attempts `oracle.latestSqrtPrice()` via `try/catch` with a gas cap; it returns `(sqrtPriceX96, updatedAt)`
@@ -327,10 +331,9 @@ Remove `f` of vault-position liquidity, `f` of benchmark liquidity, `f` of each 
 Update `S`, `J`.
 
 ### 8.6 Inflows (`A§8.2`)
-- Value pending deposits at `P`. Mint shares at post-waterfall, post-outflow share prices.
-- **Wiped tranche (ADR-020).** If a tranche has `supply > 0` and `claim == 0` (`pps == 0`), its deposits are not
-  filled: `fillRatio = 0`, the full deposit is refunded in kind, and no shares are minted. Settlement MUST NOT
-  revert on `pps == 0`.
+- Value pending deposits at `P`. Mint shares with the virtual-offset formula (`A§8.1`) at post-waterfall,
+  post-outflow `claim`/`supply` (ADR-022). A wiped tranche (`claim == 0`, `supply > 0`) accepts deposits like any
+  other, so ActiveLP can be recapitalised. Settlement MUST NOT revert for `claim == 0` or `supply == 0`.
 - Enforce `J / (S + J) ≥ minJuniorBps` after inflows: ActiveLP deposits fill first, then StableLP deposits
   up to the cap; unfilled StableLP value is refunded (`fillRatio` stored per epoch).
 - Move filled deposit tokens: `benchmarkBps` share to `benchmarkIdle`, the rest to `strategyIdle`.

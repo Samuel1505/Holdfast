@@ -40,6 +40,7 @@
 - [ ] `HoldfastVault` constructor, `initialize(sqrtPriceX96)`, `unlockCallback` dispatcher, 6909 bucket ledger.
 - [ ] Owner-only `seed(amount0, amount1)` used once at deployment to create both positions and mint seed
       ActiveLP shares (`DEPLOYMENT.md §5`).
+- [ ] `setPeriod` stores index and end and clears `boundaryFired`; test `test_setPeriod_clearsBoundaryFired` (ADR-017).
 - [ ] Tests: T-01, T-02; I-01 and I-03 assertions in a simple handler.
 
 ## M3 — Periods, freeze, grading
@@ -51,7 +52,11 @@
 - [ ] `settlePeriod` skeleton: freeze-if-needed, price selection, spot guard, grade, benchmark re-centre,
       redeploy, V0/B0, open next period, `PeriodRecord`.
 - [ ] `MockPriceOracle` and `IPriceOracle`.
-- [ ] Tests: T-03, T-04, T-05, T-07, T-12; integration "MultiPeriodGap".
+- [ ] `FrozenQuantities` storage never zeroed, seeded non-zero, validity by period index (ADR-023); `onBoundary`
+      < 60k gas in steady state; `BOUNDARY_GAS_LIMIT` / `BOUNDARY_GAS_RESERVE` sized from the snapshot with 2×
+      headroom; test `onBoundary gas < BOUNDARY_GAS_LIMIT / 2`.
+- [ ] Hook gas guard `InsufficientGasForBoundary` (ADR-023); test `setPeriod` clears `boundaryFired` (ADR-017).
+- [ ] Tests: T-03, T-04, T-05, T-07, T-12, T-20; integration "MultiPeriodGap".
 
 ## M4 — Escrow and bond
 

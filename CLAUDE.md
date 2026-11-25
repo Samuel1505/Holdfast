@@ -223,11 +223,13 @@ All commands go through the `Makefile` so humans, CI, and agents run the same th
 1. **The spec is the source of truth.** If the code must diverge from `SPEC.md`/`ACCOUNTING.md`,
    update the doc and write an ADR in the *same* change. Never leave them out of sync.
 2. **Never weaken an invariant or a test to make it pass.** A failing invariant is a bug report.
-3. **Withdrawals can never be blocked.** No pause, role, oracle failure, or curator state may prevent
-   a queued withdrawal from being processed at the next settlement. (Settlement must have an
+3. **Withdrawals are never indefinitely blocked.** No pause, role, oracle failure, or curator state may
+   prevent a queued withdrawal from being processed at the next settlement, or within `maxOracleOutage`
+   under oracle failure. (Settlement must have an
    oracle-free fallback path for this — see `SPEC.md §8.7`.)
 4. **Swaps can never be bricked by Holdfast.** Hook callbacks on the swap path must not revert on
-   oracle failure, staleness, or vault state. They do bounded, constant-time work.
+   oracle failure, staleness, or vault state. They do bounded, constant-time work. The single exception is
+   `InsufficientGasForBoundary`, which depends only on the gas the swapper supplied (ADR-023).
 5. **Only the vault provides liquidity.** `beforeAddLiquidity` reverts for every sender except the
    vault; `beforeDonate` always reverts. This is what makes the pool curated *and* keeps the
    benchmark honest.

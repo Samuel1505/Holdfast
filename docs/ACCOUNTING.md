@@ -44,6 +44,9 @@ Implemented as two chained `mulDiv` to avoid overflow:
 ```
 deviationBps = |priceX96(spot) − priceX96(oracle)| × BPS / priceX96(oracle)        (round up)
 ```
+`PriceMath.deviationBps` evaluates this exactly on the square roots, `(hi − lo)(hi + lo) × BPS / oracleSqrt²`,
+rounding up at each step, because `priceX96` itself floors to 0 near `MIN_SQRT_PRICE`. If the larger root is at
+least `2^64` times the smaller the function saturates at `type(uint256).max` (any bound rejects it).
 Compared against `maxOracleDeviationBps`. Rounding up makes the check conservative.
 
 ---
@@ -77,14 +80,18 @@ stay in `benchmarkIdle`. Adding liquidity is only allowed when `deviationBps(spo
 
 ### 3.4 Frozen quantities
 ```solidity
-struct FrozenPosition { int24 lower; int24 upper; uint128 liquidity; uint256 fees0; uint256 fees1; }
+struct FrozenPosition { int24 lower; int24 upper; uint128 liquidity; uint128 fees0; uint128 fees1; }
 struct FrozenQuantities {
     FrozenPosition vault; FrozenPosition bench;
-    uint256 strategyIdle0; uint256 strategyIdle1;
-    uint256 benchIdle0;    uint256 benchIdle1;
-    uint64  frozenAt;      uint160 frozenPrice;    // 0 if oracle unavailable at freeze
+    uint128 strategyIdle0; uint128 strategyIdle1;
+    uint128 benchIdle0;    uint128 benchIdle1;
+    uint160 frozenPrice;                           // 0 if oracle unavailable at freeze
+    uint64  frozenAt;
+    uint64  periodIndex;                           // validity: equals the current period index when frozen
 }
 ```
+Amounts are `uint128` (v4 deltas cannot exceed it); all arithmetic upcasts to `uint256`. Storage is never zeroed
+(ADR-023): 8 slots, ticks packed with liquidity.
 `V1 = value(principal(vault) + fees(vault) + strategyIdle, P)`, `B1` likewise for the benchmark.
 
 ---
@@ -189,12 +196,17 @@ Width: `newUpper − newLower ∈ [policy.minWidthTicks, policy.maxWidthTicks]`,
 
 ## 8. Epochs — `EpochMath.sol`
 
-### 8.1 Share price
+### 8.1 Share price (virtual offset, ADR-022)
 ```
-pps_t = supply_t == 0 ? PPS_SCALE : mulDiv(claim_t, PPS_SCALE, supply_t)      (round DOWN)
+SHARE_DECIMALS_OFFSET = 6;   VIRTUAL_SHARES = 10^6
+valueFor(shares, claim, supply)  = mulDiv(shares, claim + 1, supply + VIRTUAL_SHARES)    (round DOWN)
+sharesFor(value,  claim, supply) = mulDiv(value,  supply + VIRTUAL_SHARES, claim + 1)    (round DOWN)
+pps(claim, supply)               = mulDiv(claim + 1, PPS_SCALE, supply + VIRTUAL_SHARES) (round DOWN, display only)
 ```
-If `supply_t > 0` and `claim_t == 0` the tranche is **wiped** and `pps_t == 0`; `sharesFor` MUST NOT divide by
-it. Deposits into a wiped tranche are not filled and are refunded in kind (`fillRatio = 0`; ADR-020).
+`claim` and `supply` are the tranche's post-waterfall, post-outflow values. `pps` is quote units per share-wei,
+scaled by `PPS_SCALE`; it can floor to 0 for a huge wiped supply, so mint and payout use `valueFor`/`sharesFor`
+and the per-epoch record stores `claim` and `supply`, not `pps`. A wiped tranche (`claim == 0`, `supply > 0`)
+still prices and accepts deposits.
 computed **after** the waterfall and **after** outflows (so withdrawers and depositors of the same epoch
 see the same post-PnL price; outflows at that price leave `pps` unchanged up to rounding).
 
@@ -206,20 +218,22 @@ J'               = J + depValue_J
 maxS'            = J' × (BPS − minJuniorBps) / minJuniorBps                    (round DOWN)
 fillS            = min(depValue_S, maxS' − S)  (0 if negative)
 fillRatio_S      = mulDiv(fillS, 1e18, depValue_S)                             (round DOWN)
-sharesMinted_t   = mulDiv(filledValue_t, PPS_SCALE, pps_t)                     (round DOWN)
+sharesMinted_t   = sharesFor(filledValue_t, claim_t, supply_t)                 (round DOWN, §8.1)
 ```
+`fillRatio_t` is `1e18` for ActiveLP and for StableLP when `depValue_S == 0`. Refunds exist only for StableLP
+partial fills.
 Per user at claim time:
 ```
 userValue  = value(userDep0, userDep1, P_epoch)                 (round DOWN)
-userShares = mulDiv(userValue × fillRatio_t / 1e18, PPS_SCALE, pps_t_epoch)  (round DOWN)
-refund_i   = userDep_i × (1e18 − fillRatio_t) / 1e18             (round DOWN, per token, in kind)
+userShares = sharesFor(mulDiv(userValue, fillRatio_t, 1e18), claim_epoch, supply_epoch)   (round DOWN)
+refund_i   = mulDiv(userDep_i, 1e18 − fillRatio_t, 1e18)         (round DOWN, per token, in kind)
 ```
-Stored per epoch and tranche: `P_epoch`, `pps_t_epoch`, `fillRatio_t`, `totalShares_t` minted, so claims
+Stored per epoch and tranche: `P_epoch`, `claim_epoch`, `supply_epoch`, `fillRatio_t`, `totalShares_t` minted, so claims
 are O(1). The sum of user shares ≤ `sharesMinted_t`; the difference (rounding dust) stays unminted.
 
 ### 8.3 Withdrawals and vested escrow (outflows)
 ```
-wValue_t = mulDiv(redeemShares_t, pps_t, PPS_SCALE)                           (round DOWN)
+wValue_t = valueFor(redeemShares_t, claim_t, supply_t)                         (round DOWN, §8.1)
 O        = wValue_S + wValue_J + E_vest
 f        = mulDiv(O, 1e18, A1')       where A1' = A1 + coverBond                (round DOWN)
 removeL_vault = mulDiv(L_vault, f, 1e18)  ; removeL_bench = mulDiv(L_bench, f, 1e18)   (round DOWN)
@@ -335,7 +349,8 @@ The curator's unvested fee pays first; bond pays the rest.
 ```
 S0 = 800, J0 = 200, grade = 0, G = −250
 toJ = 200 → J1 = 0;  S1 = 800 − 50 = 750
-StableLP deposits now closed (J/(S+J) = 0 < 20%) until ActiveLP is recapitalised.
+StableLP deposits now closed (J/(S+J) = 0 < 20%) until ActiveLP is recapitalised. ActiveLP deposits are
+accepted: with claim = 0 the virtual offset still prices shares (§8.1, ADR-022).
 ```
 
 ### Example 5 — min junior ratio on deposits
@@ -369,5 +384,6 @@ amounts depend on bond size.)
 | §5 | `Grading.skillCover(grade, E_prev, bond, liable, capBps)` |
 | §6 | `Waterfall.allocate(D1, S0, J0, couponBps, elapsed)` |
 | §7 | `RangeLib.validateRange`, `PriceMath.oracleMinOut`, `PriceMath.swapValue` |
-| §8 | `EpochMath.pps`, `EpochMath.fillStable`, `EpochMath.sharesFor`, `EpochMath.outflowFraction` |
+| §8 | `EpochMath.pps`, `EpochMath.sharesFor`, `EpochMath.valueFor`, `EpochMath.fillStable`, `EpochMath.userFilledValue`, `EpochMath.refundAmount`, `EpochMath.outflowFraction`, `EpochMath.portion` |
+| §9.2 | `Waterfall.reconcile(aLive, s, eNew)` |
 | §10 | `RangeLib.track(state, tick, now, lower, upper)` |

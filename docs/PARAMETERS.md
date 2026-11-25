@@ -18,7 +18,8 @@
 | `benchmarkHalfWidthTicks` | uint24 | 120 (~±1.2%) | multiple of `tickSpacing`, > 0 | benchmark definition must never change |
 | `VAULT_SALT` | bytes32 | `1` | — | position identity |
 | `BENCHMARK_SALT` | bytes32 | `2` | — | position identity |
-| `BOUNDARY_GAS_LIMIT` (hook) | uint256 | 250,000 | constant, sized from gas snapshot | swap-path grief bound |
+| `BOUNDARY_GAS_LIMIT` (hook) | uint256 | 250,000 | constant, sized from gas snapshot with 2× headroom (M3) | swap-path grief bound |
+| `BOUNDARY_GAS_RESERVE` (hook) | uint256 | 50,000 | constant, sized in M3 | gas kept for the rest of the swap after the boundary call (ADR-023) |
 | `minRequestQuote` | uint256 | 1 × 10^dec1 (1 quote token) | constructor arg | bounds rounding-farming (T-15) |
 | `minBenchmarkLiquidity` | uint128 | set from token decimals | constructor arg | keeps benchmark fee accrual above rounding noise |
 
@@ -40,7 +41,7 @@ Values outside bounds MUST revert at queue time.
 | `bondUnlockPeriods` | settlements | 2 | 1 | 10 | bond withdrawal delay |
 | `bondCoverCapBps` | bps of bond | 10000 | 1000 | 10000 | per-period cap on bond draw (10000 = uncapped) |
 | `maxOracleAge` | seconds | 3600 | 60 | 86400 | staleness threshold |
-| `maxOracleOutage` | seconds | 86400 | 3600 | 7 days | after this, degraded settlement allowed |
+| `maxOracleOutage` | seconds | 86400 | 3600 | 3 days | after this, degraded settlement allowed (ADR-024) |
 | `maxOracleDeviationBps` | bps | 50 | 5 | 500 | spot vs oracle at rebalance |
 | `maxSwapBps` | bps of `V` | 5000 | 0 | 10000 | rebalance swap size cap |
 | `maxSwapSlippageBps` | bps | 30 | 1 | 300 | vs oracle quote |

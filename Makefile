@@ -89,14 +89,16 @@ fmt-check: ## Fail if formatting differs
 lint: ## forge lint (CONVENTIONS.md)
 	$(FORGE) lint
 
-# ─── Later milestones (stubs) ─────────────────────────────────────────────────────────────────────
+# ─── Deploy and demo (config-checked; bodies land in M9/M10) ─────────────────────────────────────────────────────────────────────
 
 .PHONY: anvil-demo
 anvil-demo: ## Local anvil + three demo scenarios — implemented in M9
+	script/ci/check-config.sh script/config/anvil.json
 	@echo "anvil-demo: not implemented until M9 (docs/ROADMAP.md)"
 
 .PHONY: deploy-sepolia
 deploy-sepolia: ## Unichain Sepolia deploy + verify — implemented in M9
+	script/ci/check-config.sh script/config/unichain-sepolia.json
 	@echo "deploy-sepolia: not implemented until M9 (docs/ROADMAP.md)"
 
 .PHONY: replay

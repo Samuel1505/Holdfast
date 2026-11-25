@@ -10,7 +10,7 @@
 | Env | Chain ID | Purpose |
 |---|---|---|
 | anvil | 31337 | development, demo recording with time warps |
-| Unichain Sepolia | 1301 | hackathon deployment proof (verify the chain ID from official docs) |
+| Unichain Sepolia | 1301 | hackathon deployment proof (chain id from the official Unichain docs; ADR-024) |
 | Unichain mainnet fork | — | fork tests only |
 
 ## 2. Environment variables (`.env.example`)
@@ -53,8 +53,9 @@ ETHERSCAN_API_KEY=           # or the Unichain explorer's key, per verification 
 3. Deploy oracle (`MockPriceOracle` or `ChainlinkOracleAdapter`).
 4. Mine hook salt (`MineHookSalt.s.sol` → `HookMiner.find(create2Deployer, FLAGS, creationCode, args)`);
    deploy `HoldfastHook{salt}` with `(poolManager, initializer = deployer)`; assert address flags.
-5. Deploy `TrancheToken` ×2 with the predicted vault address as minter (or set-once minter), then
-   `HoldfastVault(poolManager, hook, tokens, fee, tickSpacing, benchmarkHalfWidthTicks, oracle, params, roles)`.
+5. Deploy `HoldfastVault(poolManager, hook, token0, token1, fee, tickSpacing, benchmarkHalfWidthTicks, oracle, params,
+   roles)`. Its constructor deploys both `TrancheToken`s (`hfSTABLE`, `hfACTIVE`) with the vault as immutable
+   minter, so no address prediction or set-once minter exists.
 6. `hook.bindVault(vault)`.
 7. Reference pool: deploy/initialize a no-hook pool and add deep liquidity (testnet), or use the configured one.
 8. `vault.initialize(initialSqrtPriceX96)` → initializes the curated pool (hook `beforeInitialize` checks).

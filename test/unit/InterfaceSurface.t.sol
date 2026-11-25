@@ -96,6 +96,8 @@ contract InterfaceSurfaceTest is Test {
         assertEq(IHoldfastHook.bindVault.selector, bytes4(keccak256("bindVault(address)")));
         assertEq(IHoldfastHook.setActiveRange.selector, bytes4(keccak256("setActiveRange(int24,int24)")));
         assertEq(IHoldfastHook.setPeriod.selector, bytes4(keccak256("setPeriod(uint64,uint64)")));
+        assertEq(IHoldfastHook.BOUNDARY_GAS_LIMIT.selector, bytes4(keccak256("BOUNDARY_GAS_LIMIT()")));
+        assertEq(IHoldfastHook.BOUNDARY_GAS_RESERVE.selector, bytes4(keccak256("BOUNDARY_GAS_RESERVE()")));
     }
 
     function test_oracleAndToken_selectors_matchSpec() public pure {
@@ -177,6 +179,7 @@ contract InterfaceSurfaceTest is Test {
     function test_hook_specErrors_selectors() public pure {
         assertEq(IHoldfastHook.OnlyVaultLiquidity.selector, bytes4(keccak256("OnlyVaultLiquidity()")));
         assertEq(IHoldfastHook.DonationsDisabled.selector, bytes4(keccak256("DonationsDisabled()")));
+        assertEq(IHoldfastHook.InsufficientGasForBoundary.selector, bytes4(keccak256("InsufficientGasForBoundary()")));
     }
 
     function test_vault_specErrors_selectors() public pure {
