@@ -62,7 +62,7 @@ test-fork: ## Fork tests (needs UNICHAIN_RPC_URL / UNICHAIN_SEPOLIA_RPC_URL) —
 
 .PHONY: coverage
 coverage: ## lcov report + gate check (docs/TESTING.md §8)
-	$(FORGE) coverage --ir-minimum --report lcov --report-file lcov.info --no-match-path "test/fork/*"
+	$(FORGE) coverage --ir-minimum --report lcov --report-file lcov.info --no-match-path "{test/fork/*,test/unit/LibraryGas.t.sol}"
 	script/ci/coverage_gate.sh lcov.info
 
 # ─── Gas ──────────────────────────────────────────────────────────────────────────────────────────

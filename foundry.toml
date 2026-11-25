@@ -16,9 +16,10 @@ optimizer = true
 optimizer_runs = 200 # tuned in M8 (ADR required)
 bytecode_hash = "none"
 deny = "warnings"
+allow_internal_expect_revert = true # lets unit tests expect reverts from internal library calls
 
 # Scripts read only config/ and write only deployments/ (CONVENTIONS §11).
-fs_permissions = [{ access = "read", path = "./script/config" }, { access = "read-write", path = "./deployments" }]
+fs_permissions = [{ access = "read", path = "./script/config" }, { access = "read-write", path = "./deployments" }, { access = "read-write", path = "./snapshots" }]
 
 # Fixed seed keeps `.gas-snapshot` deterministic for fuzz tests (`make snapshot-check`).
 [profile.default.fuzz]
@@ -44,6 +45,10 @@ fuzz = { runs = 256 }
 [rpc_endpoints]
 unichain = "${UNICHAIN_RPC_URL}"
 unichain_sepolia = "${UNICHAIN_SEPOLIA_RPC_URL}"
+
+# The gas benchmark harness deliberately calls library functions in loops; src/ contains no loops.
+[lint]
+ignore = ["test/unit/LibraryGas.t.sol"]
 
 [fmt]
 line_length = 120
