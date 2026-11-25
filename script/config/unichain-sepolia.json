@@ -1,0 +1,32 @@
+{
+  "_TODO(human)": "Fill every empty string from official sources: Uniswap v4 deployments page (PoolManager), Unichain docs (chain id, explorer), Chainlink data-feeds directory (feeds, if any — see DECISIONS.md Q-1). Do not type addresses from memory.",
+  "chainId": null,
+  "poolManager": "",
+  "create2Deployer": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
+  "token0": "",
+  "token1": "",
+  "deployMockTokens": true,
+  "oracle": { "type": "mock", "feed": "", "sequencerFeed": "", "invert": false },
+  "referencePool": { "deploy": true, "fee": 500, "tickSpacing": 10, "hooks": "0x0000000000000000000000000000000000000000" },
+  "pool": { "fee": 3000, "tickSpacing": 60, "initialSqrtPriceX96": "" },
+  "benchmarkHalfWidthTicks": 120,
+  "params": {
+    "periodLength": 600,
+    "performanceFeeBps": 2000,
+    "seniorTargetBps": 500,
+    "minJuniorBps": 2000,
+    "benchmarkBps": 10,
+    "minBondBps": 200,
+    "bondUnlockPeriods": 2,
+    "maxOracleAge": 3600,
+    "maxOracleOutage": 86400,
+    "maxOracleDeviationBps": 50,
+    "maxSwapBps": 5000,
+    "maxSwapSlippageBps": 30,
+    "rebalanceCooldown": 900,
+    "paramDelay": 0
+  },
+  "roles": { "owner": "", "guardian": "", "curator": "" },
+  "seed": { "amount0": "", "amount1": "" },
+  "bond": ""
+}

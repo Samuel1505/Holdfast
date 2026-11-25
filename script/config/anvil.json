@@ -1,0 +1,32 @@
+{
+  "_TODO(human)": "Fill every empty string from official sources (docs/DEPLOYMENT.md). On anvil the PoolManager is deployed by the script when poolManager is empty; addresses are never typed from memory.",
+  "chainId": 31337,
+  "poolManager": "",
+  "create2Deployer": "",
+  "token0": "",
+  "token1": "",
+  "deployMockTokens": true,
+  "oracle": { "type": "mock", "feed": "", "sequencerFeed": "", "invert": false },
+  "referencePool": { "deploy": true, "fee": 500, "tickSpacing": 10, "hooks": "0x0000000000000000000000000000000000000000" },
+  "pool": { "fee": 3000, "tickSpacing": 60, "initialSqrtPriceX96": "" },
+  "benchmarkHalfWidthTicks": 120,
+  "params": {
+    "periodLength": 3600,
+    "performanceFeeBps": 2000,
+    "seniorTargetBps": 500,
+    "minJuniorBps": 2000,
+    "benchmarkBps": 10,
+    "minBondBps": 200,
+    "bondUnlockPeriods": 2,
+    "maxOracleAge": 3600,
+    "maxOracleOutage": 86400,
+    "maxOracleDeviationBps": 50,
+    "maxSwapBps": 5000,
+    "maxSwapSlippageBps": 30,
+    "rebalanceCooldown": 900,
+    "paramDelay": 0
+  },
+  "roles": { "owner": "", "guardian": "", "curator": "" },
+  "seed": { "amount0": "", "amount1": "" },
+  "bond": ""
+}
