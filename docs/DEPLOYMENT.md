@@ -58,8 +58,10 @@ ETHERSCAN_API_KEY=           # or the Unichain explorer's key, per verification 
 6. `hook.bindVault(vault)`.
 7. Reference pool: deploy/initialize a no-hook pool and add deep liquidity (testnet), or use the configured one.
 8. `vault.initialize(initialSqrtPriceX96)` → initializes the curated pool (hook `beforeInitialize` checks).
-9. `vault.seed(amount0, amount1)` (owner, once) → creates vault + benchmark positions, mints seed ActiveLP.
-10. Curator posts bond: `vault.postBond(bond)`.
+9. Curator posts bond: `vault.postBond(bond)`, sized at least `minBondBps` of the seed value so that
+   `curatorActive` is true when period 0 opens (ADR-019).
+10. `vault.seed(amount0, amount1)` (owner, once) → creates vault + benchmark positions, mints seed ActiveLP, and
+    **opens period 0**.
 11. Write `deployments/<chain>.json`: every address, deploy block, git commit, config hash.
 
 ## 5. Seeding rules

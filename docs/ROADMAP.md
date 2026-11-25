@@ -10,15 +10,17 @@
 
 **Implements:** `CLAUDE.md §5–7`, `CONVENTIONS.md`.
 
-- [ ] `forge init` layout matching `CLAUDE.md §5`; submodules pinned (v4-core, v4-periphery, uniswap-hooks,
+- [x] `forge init` layout matching `CLAUDE.md §5`; submodules pinned (v4-core, v4-periphery, uniswap-hooks,
       openzeppelin-contracts); commits recorded in ADR-014.
-- [ ] `foundry.toml` profiles: `default`, `ci` (fuzz 10k), `invariant` (256 × 500), `fork`; `via_ir = true`,
+- [x] `foundry.toml` profiles: `default`, `ci` (fuzz 10k), `invariant` (256 × 500), `fork`; `via_ir = true`,
       `evm_version = "cancun"`, `solc = "0.8.26"`, fmt config per CONVENTIONS §1.
-- [ ] `remappings.txt` with `v4-core/`, `v4-periphery/`, `uniswap-hooks/`, `@openzeppelin/`.
-- [ ] `Makefile` with every target in `CLAUDE.md §7` (fork/deploy targets may be stubs that print "M9").
+- [x] `remappings.txt` with `v4-core/`, `v4-periphery/`, `uniswap-hooks/`, `@openzeppelin/` (plus the
+      `@uniswap/*`, `forge-std/`, `solmate/`, `permit2/` aliases the pinned libraries import through).
+- [x] `Makefile` with every target in `CLAUDE.md §7` (fork/deploy targets may be stubs that print "M9").
 - [ ] CI workflow (GitHub Actions): fmt-check, build --sizes, test, coverage gate, snapshot-check.
-- [ ] `.env.example`, `script/config/anvil.json`, `script/config/unichain-sepolia.json` (addresses blank, TODO(human)).
-- [ ] `src/types/HoldfastTypes.sol` and all interfaces with full NatSpec, events, errors (no implementation).
+      *Written and each step passes locally; tick after the first green run on GitHub.*
+- [x] `.env.example`, `script/config/anvil.json`, `script/config/unichain-sepolia.json` (addresses blank, TODO(human)).
+- [x] `src/types/HoldfastTypes.sol` and all interfaces with full NatSpec, events, errors (no implementation).
 
 ## M1 — Math libraries
 

@@ -59,7 +59,7 @@ Values outside bounds MUST revert at queue time.
 | `queueOracle(newOracle)` → `applyOracle()` | `max(paramDelay, 2 × periodLength)` | new oracle must return a fresh price within deviation of the old one at apply time |
 | `queueReferencePool(key)` → `applyReferencePool()` | `paramDelay` | same currencies; hooks may be any but MUST NOT be `HoldfastHook` |
 | `initialize(sqrtPriceX96)` | none | once; initializes the curated pool |
-| `seed(amount0, amount1)` | none | once, before any user deposit; mints ActiveLP to the owner (`DEPLOYMENT.md §5`) |
+| `seed(amount0, amount1)` | none | once, after `initialize` and the bond, before any user deposit; mints ActiveLP to the owner and opens period 0 (`SPEC.md §5.2`, `DEPLOYMENT.md §5`) |
 | `setGuardian(addr)` | none | — |
 | `sweepUnaccounted(currency)` | none | credits only 6909 balance **above** the sum of ledger buckets (I-01) to `strategyIdle` (benefits ActiveLP as residual); can never touch accounted buckets |
 | `replaceCurator(addr)` | none | only when `curatorActive == false` |

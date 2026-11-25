@@ -41,8 +41,8 @@ natural quote sorts as token0, the oracle adapter inverts and the docs/UI label 
 
 Immutables: `poolManager`, `initializer`.
 Storage (set once): `vault`, `poolId`.
-Storage (vault-updated): `periodEnd` (uint64), `boundaryFiredFor` (uint64 period index),
-`activeLower`, `activeUpper` (int24), range tracking (`RangeTracking` struct, `A§10`).
+Storage (vault-updated): `periodIndex` (uint64), `periodEnd` (uint64), `boundaryFired` (bool, cleared by
+`setPeriod`; ADR-017), `activeLower`, `activeUpper` (int24), range tracking (`RangeTracking` struct, `A§10`).
 
 Permissions (MUST be exactly these; address flags mined to match):
 
@@ -66,13 +66,15 @@ can remove the vault's liquidity, and nobody else can hold a position (adds are 
 ### 3.2 `HoldfastVault`
 
 Immutables: `poolManager`, `hook`, `token0`, `token1`, `fee`, `tickSpacing`, `benchmarkHalfWidthTicks`,
-`stableToken`, `activeToken`, `VAULT_SALT = bytes32(uint256(1))`, `BENCHMARK_SALT = bytes32(uint256(2))`.
+`stableToken`, `activeToken`, `minRequestQuote`, `minBenchmarkLiquidity`, `VAULT_SALT = bytes32(uint256(1))`,
+`BENCHMARK_SALT = bytes32(uint256(2))`. The oracle and reference pool are *not* immutable (`PARAMETERS.md §3`).
 
 `benchmarkHalfWidthTicks` is immutable for the life of the vault: the benchmark definition MUST NOT change.
 
 ### 3.3 `TrancheToken`
 
-ERC-20, 18 decimals, `mint`/`burn` callable only by the vault. Names: "Holdfast StableLP" (`hfSTABLE`),
+ERC-20, 18 decimals, `mint`/`burn` callable only by the vault; `burn(amount)` burns only the vault's own
+balance (the withdrawal escrow; ADR-016). Names: "Holdfast StableLP" (`hfSTABLE`),
 "Holdfast ActiveLP" (`hfACTIVE`). Standard transfers allowed (shares are composable).
 
 ---
@@ -101,8 +103,8 @@ Sets `poolId = key.toId()`.
   grading.)
 
 ### 4.5 `beforeSwap(sender, key, params, hookData)`
-- If `block.timestamp >= periodEnd` and `boundaryFiredFor < currentPeriodIndex`:
-  - set `boundaryFiredFor = currentPeriodIndex` **before** the external call;
+- If `periodEnd != 0`, `!boundaryFired`, and `block.timestamp >= periodEnd`:
+  - set `boundaryFired = true` **before** the external call;
   - `try IHoldfastVault(vault).onBoundary{gas: BOUNDARY_GAS_LIMIT}()` — on failure emit
     `BoundaryCallbackFailed(periodIndex, reason)` and continue.
 - MUST NOT revert for any reason originating in the vault or oracle.
@@ -118,14 +120,19 @@ cannot grief swappers with unbounded gas.
 
 ### 4.7 Vault-only setters
 - `setActiveRange(int24 lower, int24 upper)` — updates mirror and re-evaluates `inRange` at current tick.
-- `setPeriod(uint64 periodIndex, uint64 periodEnd)` — called at settlement.
-- All MUST revert unless `msg.sender == vault`.
+- `setPeriod(uint64 periodIndex, uint64 periodEnd)` — called at seed (period 0) and at every settlement;
+  stores both values and clears `boundaryFired`.
+- Both MUST revert unless `msg.sender == vault`. These are the hook's only vault-only setters; `bindVault`
+  (§4.1) is the only other non-callback state change (ADR-017).
+- `rangeStats()` (view) returns `inRange`, `outOfRangeSince`, and cumulative in-range seconds accrued to
+  now. In-range seconds are never reset; the vault snapshots the value at each period open.
 
 ---
 
 ## 5. Periods
 
-- Period 0 starts at vault `initialize`. `periodEnd = periodStart + periodLength`.
+- Period 0 starts at vault `seed` (ADR-019), not at `initialize`: `V0`/`B0` and `curatorLiable` are defined
+  only once the positions and bond exist. `initialize` only creates the pool. `periodEnd = periodStart + periodLength`.
 - `periodLength` changes queued by owner apply from the **next** period opened after the change is due.
 - A period is **Open** until its quantities are frozen; then **Closing** until `settlePeriod()` completes.
 - Freezing happens exactly once per period, by whichever comes first:
@@ -141,10 +148,24 @@ cannot grief swappers with unbounded gas.
 - Freezes `FrozenQuantities` (`A§3.4`): for each position — liquidity, ticks, uncollected fees computed
   from `getFeeGrowthInside` minus position `feeGrowthInsideLast` (`A§3.2`); and `strategyIdle0/1`,
   `benchmarkIdle0/1`; and `frozenAt = block.timestamp`.
-- Attempts `oracle.latestSqrtPrice()` via `try/catch` with a gas cap; if it returns a fresh price
-  (age ≤ `maxOracleAge`), stores `frozenPrice`; otherwise leaves it zero.
+- Attempts `oracle.latestSqrtPrice()` via `try/catch` with a gas cap; it returns `(sqrtPriceX96, updatedAt)`
+  (ADR-018). If `block.timestamp − updatedAt ≤ maxOracleAge`, stores `frozenPrice`; otherwise leaves it zero.
 - MUST NOT call any state-changing PoolManager function (we are inside the trader's unlock).
 - Sets state `Closing`. Emits `PeriodFrozen(periodIndex, frozenAt, frozenPrice)`.
+
+### 5.2 `initialize(sqrtPriceX96)` and `seed(amount0, amount1)` — owner, once each (ADR-019)
+- `initialize` MUST revert `AlreadyInitialized` on a second call. It calls `poolManager.initialize(key, sqrtPriceX96)`
+  (the hook's `beforeInitialize` enforces §4.2) and leaves the state `Uninitialized`. Emits `PoolInitialized`.
+- `postBond` is allowed while `Uninitialized`; the deployment posts the bond before `seed` (`DEPLOYMENT.md §4`).
+- `seed` MUST revert `NotInitialized` before `initialize`, `AlreadySeeded` on a second call, and `SeedTooSmall`
+  if the contributed value is below `100 × minRequestQuote` or the benchmark liquidity is below
+  `minBenchmarkLiquidity`. It pulls the tokens from the owner, then in one unlock: creates the benchmark position
+  (`§8.8` range, `benchmarkBps` of the amounts) and the strategy position (range = the default policy's
+  `keeperHalfWidthTicks` centred on the oracle tick, aligned to `tickSpacing`), mints seed ActiveLP shares to the
+  owner at `pps = PPS_SCALE`, records `V0`/`B0` at the oracle price, computes `curatorActive` and captures
+  `curatorLiable`, sets `periodStart = block.timestamp`, calls `hook.setPeriod(0, periodEnd)` and
+  `hook.setActiveRange`, and sets the state to `Open`. Emits `Seeded`.
+- The §6 flows MUST revert `NotSeeded` before `seed`.
 
 ---
 
@@ -249,7 +270,8 @@ Executes `rebalance` with: range centred on the oracle tick at `policy.keeperHal
 - `curatorActive` is recomputed at every settlement: `bond1 ≥ minBondBps × A` and not retired/removed.
 
 ### 7.6 Curator fees
-- Performance fee accrues to `E` (escrow, unvested) at settlement when `grade > 0` and `curatorActive`.
+- Performance fee accrues to `E` (escrow, unvested) at settlement when `grade > 0` and `curatorLiable`
+  (`curatorLiable` is `curatorActive` captured at period open; `A§4.1`, ADR-010).
 - Escrow from period `N` is clawable during period `N+1`'s settlement; whatever remains vests and is
   paid in kind into `curatorPayable0/1` (`A§6`).
 - `claimCuratorFees()` transfers `curatorPayable` to the curator.
@@ -306,6 +328,9 @@ Update `S`, `J`.
 
 ### 8.6 Inflows (`A§8.2`)
 - Value pending deposits at `P`. Mint shares at post-waterfall, post-outflow share prices.
+- **Wiped tranche (ADR-020).** If a tranche has `supply > 0` and `claim == 0` (`pps == 0`), its deposits are not
+  filled: `fillRatio = 0`, the full deposit is refunded in kind, and no shares are minted. Settlement MUST NOT
+  revert on `pps == 0`.
 - Enforce `J / (S + J) ≥ minJuniorBps` after inflows: ActiveLP deposits fill first, then StableLP deposits
   up to the cap; unfilled StableLP value is refunded (`fillRatio` stored per epoch).
 - Move filled deposit tokens: `benchmarkBps` share to `benchmarkIdle`, the rest to `strategyIdle`.
@@ -314,7 +339,8 @@ Update `S`, `J`.
 Used only when the oracle has been unavailable for longer than `maxOracleOutage`. Guarantees rule 3
 (withdrawals are never blocked).
 - No grading, no performance fee, no bond movement, no waterfall PnL allocation.
-- Deposits for the epoch are **not** processed (they roll to the next epoch).
+- Deposits for the epoch are **not** processed. They roll to the next epoch through `rolledTo[epoch]`, an alias
+  that claims and cancels follow; per-user records are never rewritten (ADR-021).
 - Withdrawals are paid **in kind**: tranche claim fractions use the last settled ledger
   (`f = Σ shares × ppsLast / (S0 + J0 + E0)`), applied to liquidity and idle buckets.
 - Escrow neither vests nor is clawed (carried).
@@ -347,15 +373,16 @@ act in the gap.
 
 ## 9. Views (non-exhaustive, all MUST exist)
 
-`currentPeriod()`, `state()`, `previewValuation()` → `(V, B, A, P)` at the current oracle price,
+`currentPeriod()` → `(periodIndex, periodStart, periodEnd)`, `state()`, `previewValuation()` → `(V, B, A, P)` at the
+current oracle price, `keeperEligible()`,
 `ledger()` → `(S, J, E, V0, B0)`, `sharePrice(Tranche)`, `pendingOf(user, epoch, tranche)`,
 `claimableOf(user, epoch, tranche)`, `bondInfo()`, `curatorInfo()`, `policy()`, `params()`,
 `periodRecord(uint64)` (historical grade record), `rangeStats()` (from hook: time in range).
 
 ### 9.1 Period records
 Every settlement appends an immutable `PeriodRecord` (price, V0, V1, B0, B1, grade, fee, escrow cover,
-bond cover, S, J, E, inRangeSeconds, rebalanceCount). This is the curator's on-chain track record and the
-dashboard's data source.
+bond cover, S, J, E, inRangeSeconds, rebalanceCount, plus `periodIndex`, `periodStart`, `settledAt`,
+`curatorLiable`, `degraded`; ADR-016). This is the curator's on-chain track record and the dashboard's data source.
 
 ---
 
@@ -367,7 +394,12 @@ and MUST include at least: `VaultBound`, `PoolInitialized`, `DepositRequested`, 
 `PeriodSettled`, `DegradedSettlement`, `Rebalanced`, `KeeperRebalanced`, `PolicyQueued`, `PolicyApplied`,
 `BondPosted`, `BondWithdrawalRequested`, `BondWithdrawn`, `BondSlashed`, `CuratorFeeAccrued`,
 `CuratorFeeClawedBack`, `CuratorFeeVested`, `CuratorFeesClaimed`, `CuratorStatusChanged`, `CuratorReplaced`,
-`ParamChangeQueued`, `ParamChangeApplied`, `Paused`, `Unpaused`.
+`ParamChangeQueued`, `ParamChangeApplied`, `Paused`, `Unpaused`. Also required by other documents and present in
+the interfaces: `RoundingShortfall` (`A§9.2`), `Seeded`, `CuratorRetired`, `OracleQueued`, `OracleApplied`,
+`ReferencePoolQueued`, `ReferencePoolApplied`, `GuardianSet`, `UnaccountedSwept` (vault); `PoolRegistered`,
+`PeriodSet`, `ActiveRangeSet` (hook).
 
 Errors are custom, named for the violated condition (`RebalanceCooldownActive(uint256 readyAt)`,
-`OracleDeviationTooHigh(uint256 deviationBps)`, ...). No revert strings.
+`OracleDeviationTooHigh(uint256 deviationBps)`, ...). No revert strings. The canonical error list is the set of
+errors declared in `IHoldfastVault`, `IHoldfastHook`, and `ITrancheToken`; each MUST-revert clause in this
+document maps to one of them (ADR-016).

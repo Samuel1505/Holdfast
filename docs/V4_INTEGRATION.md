@@ -119,6 +119,7 @@ function unlockCallback(bytes calldata data) external returns (bytes memory) {
     if (action == Action.REBALANCE)  return _onRebalance(payload);
     if (action == Action.SETTLE)     return _onSettle(payload);
     if (action == Action.BOND)       return _onBond(payload);
+    // also: SEED (SPEC §5.2), CURATOR_CLAIM / BOND_WITHDRAW (payouts via take) — added in M2/M4
     revert UnknownAction();
 }
 ```

@@ -193,6 +193,8 @@ Width: `newUpper − newLower ∈ [policy.minWidthTicks, policy.maxWidthTicks]`,
 ```
 pps_t = supply_t == 0 ? PPS_SCALE : mulDiv(claim_t, PPS_SCALE, supply_t)      (round DOWN)
 ```
+If `supply_t > 0` and `claim_t == 0` the tranche is **wiped** and `pps_t == 0`; `sharesFor` MUST NOT divide by
+it. Deposits into a wiped tranche are not filled and are refunded in kind (`fillRatio = 0`; ADR-020).
 computed **after** the waterfall and **after** outflows (so withdrawers and depositors of the same epoch
 see the same post-PnL price; outflows at that price leave `pps` unchanged up to rounding).
 
@@ -268,7 +270,7 @@ struct RangeTracking {
     bool    inRange;
     uint64  lastUpdate;
     uint64  outOfRangeSince;        // 0 when in range
-    uint64  cumulativeInRangeSeconds;   // reset per period by the vault reading & storing it
+    uint64  cumulativeInRangeSeconds;   // never reset; the vault snapshots it at each period open (ADR-017)
 }
 ```
 On every `afterSwap` and on `setActiveRange`:

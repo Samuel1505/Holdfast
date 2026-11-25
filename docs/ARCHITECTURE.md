@@ -30,7 +30,7 @@
 | `HoldfastHook` | v4 hook (`BaseHook` from OZ uniswap-hooks) | Permissions; liquidity & donate gating; period boundary detection; snapshot trigger; vault range mirror; time-in-range tracking | No |
 | `HoldfastVault` | `IUnlockCallback`, `Ownable2Step` | Owns both positions; ERC-6909 custody; tranche ledger; epochs; settlement; curator rebalances; keeper policy; bond; escrow; parameters | No |
 | `TrancheToken` ×2 | ERC-20 | Share tokens `hfSTABLE` and `hfACTIVE`; mint/burn restricted to vault | No |
-| `ChainlinkOracleAdapter` | `IPriceOracle` | Chainlink feed → `sqrtPriceX96` in raw token units; staleness; L2 sequencer check | No |
+| `ChainlinkOracleAdapter` | `IPriceOracle` | Chainlink feed → `(sqrtPriceX96, updatedAt)` in raw token units; validity; L2 sequencer check. The vault applies `maxOracleAge` (ADR-018) | No |
 | `MockPriceOracle` | `IPriceOracle` | Testnet/demo price source, owner-settable | No (demo only) |
 
 Libraries (internal, linked at compile time): `PriceMath`, `PositionValuation`, `RangeLib`, `Grading`,
@@ -40,8 +40,8 @@ Libraries (internal, linked at compile time): `PriceMath`, `PositionValuation`, 
 
 - **Contract size.** Settlement, tranches, epochs, bond, and rebalancing exceed the 24,576-byte limit
   if combined with hook boilerplate.
-- **Attack surface.** The hook's external functions are only PoolManager callbacks plus three
-  vault-only setters. Easy to audit.
+- **Attack surface.** The hook's external functions are only PoolManager callbacks, two vault-only setters
+  (`setActiveRange`, `setPeriod`), and the one-time `bindVault`. Easy to audit (ADR-017).
 - **Gating works naturally.** Because the *vault* (not the hook) calls `modifyLiquidity`, v4 *does*
   invoke `beforeAddLiquidity` with `sender == vault`, and the hook can gate on it. (If the hook owned
   positions, v4's `noSelfCall` would skip the callback for its own adds.)
@@ -54,7 +54,7 @@ Libraries (internal, linked at compile time): `PriceMath`, `PositionValuation`, 
   `initializer` address.
 - Vault is deployed with `hook` address in its constructor and builds the `PoolKey`.
 - `hook.bindVault(vault)` — callable once, only by `initializer`. Afterwards `initializer` has no power.
-- Vault initializes the pool via `poolManager.initialize(key, sqrtPriceX96)`. Hook `beforeInitialize`
+- Vault initializes the pool via `poolManager.initialize(key, sqrtPriceX96)`; period 0 opens later, at `seed` (ADR-019). Hook `beforeInitialize`
   checks: `sender == vault`, `key.hooks == this`, not already initialized, currencies are ERC-20,
   fee is static (not dynamic flag).
 
@@ -97,7 +97,7 @@ S + J + E == A        where S = StableLP claim, J = ActiveLP claim, E = curator 
 ## 4. State machine
 
 ```
-            ┌───────────────┐   initialize()     ┌──────────┐
+            ┌───────────────┐   seed()           ┌──────────┐
             │ Uninitialized │ ─────────────────► │   Open   │ ◄─────────────────────────────┐
             └───────────────┘                    └────┬─────┘                               │
                                                       │ block.timestamp ≥ periodEnd AND      │
@@ -148,8 +148,8 @@ User ──requestWithdraw(tranche, shares)──► Vault
 ```
 Router ──swap(key)──► PoolManager
   PoolManager ──beforeSwap──► Hook
-     if (block.timestamp ≥ periodEnd && !boundaryFired[period]):
-         boundaryFired[period] = true
+     if (periodEnd != 0 && !boundaryFired && block.timestamp ≥ periodEnd):
+         boundaryFired = true            ← cleared by hook.setPeriod at the next settlement
          try vault.onBoundary() {} catch { emit BoundaryCallbackFailed }   ← never reverts the swap
      return (selector, ZERO_DELTA, 0)
   ... swap executes, fees accrue to in-range positions (vault + benchmark) ...

@@ -145,7 +145,12 @@ holdfast/
 │   ├── Deploy.s.sol
 │   ├── MineHookSalt.s.sol
 │   ├── Demo.s.sol
+│   ├── Verify.s.sol
+│   ├── Keeper.s.sol
+│   ├── ci/                       ← coverage gate (shell); no logic hides in the Makefile
 │   └── config/                   ← per-chain JSON configs (addresses are NEVER typed from memory)
+├── deployments/                  ← written by deploy scripts (M9)
+├── .github/workflows/ci.yml      ← CI (ADR-016)
 ├── test/
 │   ├── unit/                     ← one file per library / contract surface
 │   ├── integration/              ← real PoolManager, full flows
@@ -168,7 +173,7 @@ Do not invent new top-level folders. If you need one, add an ADR.
 | Framework | Foundry (forge, cast, anvil) |
 | Solidity | `0.8.26` exact (`pragma solidity 0.8.26;` in `src/`) |
 | EVM version | `cancun` (v4 uses transient storage) |
-| Optimizer | on, `via_ir = true`, runs tuned in M7 (start at 200) |
+| Optimizer | on, `via_ir = true`, runs tuned in M8 (start at 200) |
 | `v4-core` | git submodule `lib/v4-core` |
 | `v4-periphery` | git submodule `lib/v4-periphery` (for `LiquidityAmounts`, test `HookMiner`) |
 | BaseHook | **OpenZeppelin `uniswap-hooks`** (`lib/uniswap-hooks/src/base/BaseHook.sol`). `v4-periphery` no longer ships `BaseHook`. |
@@ -178,6 +183,7 @@ Do not invent new top-level folders. If you need one, add an ADR.
 Reference commits observed while writing these docs (pin to these or newer, then record the exact
 commit in `docs/DECISIONS.md` ADR-014):
 
+- (Pinned and recorded in ADR-014; the commits below are what M0 installed.)
 - `Uniswap/v4-core` `bea7f6d1c11cd5dc4f0d5151ffa37a1c239feee6` (2026-10-23)
 - `Uniswap/v4-periphery` `c6e4754dab11bd38c6f08ac51c3c868569e93d64` (2026-10-26)
 - `OpenZeppelin/uniswap-hooks` `b5f10574f943911635754dd76ed6ce95858b7d93` (2026-10-07, v1.3.0)

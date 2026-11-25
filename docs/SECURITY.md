@@ -125,7 +125,7 @@ transient reentrancy lock on public entrypoints.
 ### T-15 Rounding drain
 *Attack:* many tiny deposits/withdrawals to farm rounding.
 *Mitigation:* rounding rules (`A§9`) always against the claimant; residual to ActiveLP; minimum request size
-`minRequestQuote` (constant) to bound dust operations.
+`minRequestQuote` (immutable, set at construction) to bound dust operations.
 *Test:* invariant — sum of all user-claimable ≤ buckets; fuzz 10k tiny flows → no value created.
 
 ### T-16 Malicious reference pool
