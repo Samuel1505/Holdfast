@@ -1,0 +1,55 @@
+# Holdfast — Foundry configuration (CLAUDE.md §6, docs/ROADMAP.md M0, ADR-016).
+# Profiles: default (dev), ci (fuzz 10k), invariant (256 x 500), fork. Select with FOUNDRY_PROFILE.
+
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["lib"]
+cache_path = "cache"
+
+solc = "0.8.26"
+evm_version = "cancun"
+via_ir = true
+optimizer = true
+optimizer_runs = 200 # tuned in M8 (ADR required)
+bytecode_hash = "none"
+deny = "warnings"
+
+# Scripts read only config/ and write only deployments/ (CONVENTIONS §11).
+fs_permissions = [{ access = "read", path = "./script/config" }, { access = "read-write", path = "./deployments" }]
+
+# Fixed seed keeps `.gas-snapshot` deterministic for fuzz tests (`make snapshot-check`).
+[profile.default.fuzz]
+runs = 256
+seed = "0x486f6c64666173"
+
+# Light settings for local `forge test`; the full gate (256 x 500) is `make test-invariant`.
+[profile.default.invariant]
+runs = 32
+depth = 100
+fail_on_revert = false
+
+[profile.ci]
+fuzz = { runs = 10_000, seed = "0x486f6c64666173" }
+
+[profile.invariant]
+fuzz = { runs = 256, seed = "0x486f6c64666173" }
+invariant = { runs = 256, depth = 500, fail_on_revert = false }
+
+[profile.fork]
+fuzz = { runs = 256 }
+
+[rpc_endpoints]
+unichain = "${UNICHAIN_RPC_URL}"
+unichain_sepolia = "${UNICHAIN_SEPOLIA_RPC_URL}"
+
+[fmt]
+line_length = 120
+tab_width = 4
+bracket_spacing = false
+int_types = "long"
+multiline_func_header = "params_first"
+quote_style = "double"
+number_underscore = "thousands"

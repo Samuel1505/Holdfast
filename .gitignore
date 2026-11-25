@@ -1,0 +1,20 @@
+# Foundry
+out/
+cache/
+broadcast/
+lcov.info
+coverage/
+.gas-snapshot.tmp
+
+# Secrets and local config — never commit
+.env
+.env.*
+!.env.example
+
+# Tooling
+.DS_Store
+node_modules/
+app/.next/
+analysis/out/
+analysis/data/raw_*
+demo-output.md
