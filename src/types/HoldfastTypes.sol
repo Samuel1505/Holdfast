@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+/// @title HoldfastTypes
+/// @notice Enums and structs shared by `HoldfastHook`, `HoldfastVault`, and their interfaces.
+/// @dev Field names follow SPEC.md / ACCOUNTING.md / PARAMETERS.md exactly where those documents name a
+///      field; units are stated per field because several spec-defined names carry no unit suffix
+///      (CONVENTIONS.md §2, ADR-016). "Quote" always means raw token1 units (ADR-013).
+
+/// @notice The two depositor tranches (SPEC.md §6, ACCOUNTING.md §6).
+enum Tranche {
+    /// Senior tranche (`hfSTABLE`): coupon first from gains only, absorbs losses last.
+    Stable,
+    /// Junior tranche (`hfACTIVE`): absorbs market losses first, residual claimant.
+    Active
+}
+
+/// @notice Lifecycle state of the current period (ARCHITECTURE.md §4).
+enum PeriodState {
+    /// `initialize` / `seed` have not both completed; no period is running.
+    Uninitialized,
+    /// Quantities are live; the curator may rebalance.
+    Open,
+    /// Quantities are frozen at the boundary; rebalances blocked until `settlePeriod()` completes.
+    Closing
+}
+
+/// @notice Identifiers of owner-tunable parameters, in PARAMETERS.md §2 order.
+enum ParamId {
+    PeriodLength, // seconds
+    PerformanceFeeBps, // bps of positive grade
+    SeniorTargetBps, // bps per year
+    MinJuniorBps, // bps of S + J
+    BenchmarkBps, // bps of inflows/outflows routed to the benchmark
+    MinBondBps, // bps of A
+    BondUnlockPeriods, // settlements
+    BondCoverCapBps, // bps of bond per period
+    MaxOracleAge, // seconds
+    MaxOracleOutage, // seconds
+    MaxOracleDeviationBps, // bps
+    MaxSwapBps, // bps of V
+    MaxSwapSlippageBps, // bps
+    RebalanceCooldown, // seconds
+    MinRangeWidthTicks, // ticks
+    MaxRangeWidthTicks, // ticks
+    MaxTvlQuote, // quote units
+    ParamDelay // seconds
+}
+
+/// @notice Owner-tunable parameters (PARAMETERS.md §2). All changes are queued and bounded.
+struct Params {
+    // seconds; [600, 30 days]; applies to the next period opened
+    uint32 periodLength;
+    // bps of positive grade; [0, 3000]
+    uint16 performanceFeeBps;
+    // bps per year, StableLP coupon paid from gains only; [0, 2000]
+    uint16 seniorTargetBps;
+    // bps; minimum ActiveLP share of S + J required for StableLP deposits; [1000, 5000]
+    uint16 minJuniorBps;
+    // bps; benchmark share of inflows/outflows; [1, 100]
+    uint16 benchmarkBps;
+    // bps of A; below this the curator is inactive; [50, 2000]
+    uint16 minBondBps;
+    // settlements; bond withdrawal delay; [1, 10]
+    uint8 bondUnlockPeriods;
+    // bps of bond; per-period cap on bond draw, 10_000 = uncapped; [1000, 10_000]
+    uint16 bondCoverCapBps;
+    // seconds; staleness threshold; [60, 86_400]
+    uint32 maxOracleAge;
+    // seconds; after this degraded settlement is allowed; [3600, 7 days]
+    uint32 maxOracleOutage;
+    // bps; spot vs oracle bound for rebalances and settlement adds; [5, 500]
+    uint16 maxOracleDeviationBps;
+    // bps of V; rebalance swap size cap; [0, 10_000]
+    uint16 maxSwapBps;
+    // bps; rebalance swap slippage vs oracle quote; [1, 300]
+    uint16 maxSwapSlippageBps;
+    // seconds; minimum spacing between curator rebalances; [0, 1 day]
+    uint32 rebalanceCooldown;
+    // ticks; global floor for curator policy width; [tickSpacing, maxRangeWidthTicks]
+    uint24 minRangeWidthTicks;
+    // ticks; global ceiling for curator policy width; [minRangeWidthTicks, TickMath span]
+    uint24 maxRangeWidthTicks;
+    // seconds; delay before a queued change may apply; [0, 14 days]
+    uint32 paramDelay;
+    // quote units; deposit cap; [0, 2^255]
+    uint256 maxTvlQuote;
+}
+
+/// @notice Curator-declared rules, queued by `setPolicy`, effective at the next period open (SPEC.md §7.1).
+struct CuratorPolicy {
+    // ticks; >= params.minRangeWidthTicks
+    uint24 minWidthTicks;
+    // ticks; <= params.maxRangeWidthTicks
+    uint24 maxWidthTicks;
+    // ticks; half-width the keeper uses when re-centring
+    uint24 keeperHalfWidthTicks;
+    // seconds; continuous out-of-range time before a keeper may act
+    uint32 keeperDelaySeconds;
+    // when true the new range must contain the oracle tick
+    bool requireInRange;
+}
+
+/// @notice Arguments of `rebalance` (SPEC.md §7.2).
+struct RebalanceParams {
+    // ticks; aligned to tickSpacing
+    int24 newLower;
+    // ticks; aligned to tickSpacing, > newLower
+    int24 newUpper;
+    // swap direction on the reference pool; true = sell token0 for token1
+    bool swapZeroForOne;
+    // raw units of the input token; 0 = no swap
+    uint256 swapAmountIn;
+    // raw units of the output token; the curator's own bound (the vault also enforces the oracle bound)
+    uint256 minAmountOut;
+    // unix seconds
+    uint256 deadline;
+}
+
+/// @notice Hook-side range tracking state (ACCOUNTING.md §10).
+struct RangeTracking {
+    // whether the current tick is inside [activeLower, activeUpper)
+    bool inRange;
+    // unix seconds of the last update
+    uint64 lastUpdate;
+    // unix seconds; 0 while in range
+    uint64 outOfRangeSince;
+    // seconds accumulated while in range; the vault snapshots it at period open (ADR-017)
+    uint64 cumulativeInRangeSeconds;
+}
+
+/// @notice One position's frozen quantities (ACCOUNTING.md §3.4).
+struct FrozenPosition {
+    // ticks
+    int24 lower;
+    // ticks
+    int24 upper;
+    // v4 liquidity units
+    uint128 liquidity;
+    // raw token0 units uncollected at freeze (from fee growth)
+    uint256 fees0;
+    // raw token1 units uncollected at freeze (from fee growth)
+    uint256 fees1;
+}
+
+/// @notice Everything frozen at the period boundary, read-only with respect to the PoolManager
+///         (SPEC.md §5.1, ACCOUNTING.md §3.4).
+struct FrozenQuantities {
+    FrozenPosition vault;
+    FrozenPosition bench;
+    // raw token units
+    uint256 strategyIdle0;
+    uint256 strategyIdle1;
+    uint256 benchIdle0;
+    uint256 benchIdle1;
+    // unix seconds
+    uint64 frozenAt;
+    // oracle sqrtPriceX96 at freeze, 0 if the oracle was unavailable or stale
+    uint160 frozenPrice;
+}
+
+/// @notice Immutable on-chain track record of one settled period (SPEC.md §9.1).
+/// @dev `periodIndex`, `periodStart`, `settledAt`, `curatorLiable`, and `degraded` are additions to the field
+///      list of SPEC.md §9.1, made for the dashboard and replay tests (ADR-016). All value fields are
+///      quote units (raw token1).
+struct PeriodRecord {
+    uint64 periodIndex;
+    // unix seconds
+    uint64 periodStart;
+    // unix seconds
+    uint64 settledAt;
+    // `curatorLiable` captured at period open (ACCOUNTING.md §4.1)
+    bool curatorLiable;
+    // true if settled on the oracle-free path (SPEC.md §8.7); grade fields are then zero
+    bool degraded;
+    // P, the settlement price
+    uint160 sqrtPriceX96;
+    // V0
+    uint256 v0Quote;
+    // V1
+    uint256 v1Quote;
+    // B0
+    uint256 b0Quote;
+    // B1
+    uint256 b1Quote;
+    // grade = V1 - V0 * B1 / B0
+    int256 gradeQuote;
+    // performance fee accrued to escrow (E_new)
+    uint256 feeQuote;
+    // skill loss covered from the previous escrow
+    uint256 coverEscrowQuote;
+    // skill loss covered from the bond
+    uint256 coverBondQuote;
+    // S after the waterfall and flows
+    uint256 stableQuote;
+    // J after the waterfall and flows
+    uint256 activeQuote;
+    // E after settlement
+    uint256 escrowQuote;
+    // seconds the vault range was in range during the period
+    uint64 inRangeSeconds;
+    // curator and keeper rebalances during the period
+    uint32 rebalanceCount;
+}
+
+/// @notice A user's open requests in one (epoch, tranche) (SPEC.md §6).
+struct UserEpochPosition {
+    // raw token0 units requested for deposit
+    uint256 depositAmount0;
+    // raw token1 units requested for deposit
+    uint256 depositAmount1;
+    // tranche shares escrowed for withdrawal (18 decimals)
+    uint256 withdrawShares;
+}
+
+/// @notice Settled entitlement of a user in one (epoch, tranche) (SPEC.md §6.5, ACCOUNTING.md §8).
+struct ClaimResult {
+    // tranche shares minted for the filled part of the deposit (18 decimals)
+    uint256 sharesMinted;
+    // raw token0 units refunded in kind (unfilled StableLP deposit)
+    uint256 refund0;
+    // raw token1 units refunded in kind (unfilled StableLP deposit)
+    uint256 refund1;
+    // raw token0 units paid for the withdrawal
+    uint256 payout0;
+    // raw token1 units paid for the withdrawal
+    uint256 payout1;
+}
+
+/// @notice Curator bond state (SPEC.md §7.5).
+struct BondInfo {
+    // raw token1 units currently held as bond1
+    uint256 bond1;
+    // raw token1 units requested for withdrawal, 0 if none
+    uint256 pendingWithdrawal1;
+    // period index from which `executeBondWithdrawal` is allowed, 0 if none
+    uint64 withdrawalReadyPeriodIndex;
+    // raw token1 units; minBondBps x A at the last settlement price
+    uint256 requiredBond1;
+}
+
+/// @notice Curator status (SPEC.md §7).
+struct CuratorInfo {
+    address curator;
+    // bond >= minBondBps x A and not retired/removed, as of the last settlement
+    bool active;
+    // `retire()` was called
+    bool retired;
+    // `curatorLiable` of the currently running period
+    bool liableThisPeriod;
+    // unix seconds of the last curator or keeper rebalance
+    uint64 lastRebalanceAt;
+    // raw token0 and token1 units of vested fees claimable via `claimCuratorFees`
+    uint256 payable0;
+    uint256 payable1;
+    // quote units of unvested escrow (E)
+    uint256 escrowQuote;
+}
