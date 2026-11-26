@@ -121,9 +121,13 @@ holdfast/
 ├── src/
 │   ├── HoldfastHook.sol          ← v4 hook: permissions, gating, boundary snapshot trigger, range tracking
 │   ├── HoldfastVault.sol         ← custody, positions, ledger, settlement, tranches, curator, bond
+│   ├── HoldfastSettlement.sol    ← stateless computation engine: grade, cover, plans, reconcile, record (ADR-031a)
+│   ├── HoldfastLens.sol          ← stateless struct views decoded from vault `extsload` (ADR-031a)
 │   ├── interfaces/
 │   │   ├── IHoldfastHook.sol
 │   │   ├── IHoldfastVault.sol
+│   │   ├── IHoldfastLens.sol
+│   │   ├── IHoldfastSettlement.sol
 │   │   ├── IPriceOracle.sol
 │   │   └── ITrancheToken.sol
 │   ├── libraries/

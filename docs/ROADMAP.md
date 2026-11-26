@@ -65,14 +65,20 @@ Scope as built (ADR-030): everything except grading and the waterfall, which are
 - [x] Hook gas guard `InsufficientGasForBoundary` (ADR-023); `setPeriod` clears `boundaryFired` (ADR-017).
 - [x] Tests: T-03 (oracle-centred benchmark), T-04, T-05, T-07, T-12, T-20; integration `MultiPeriodGap`. T-03's
       curator-parks-out-of-range half and the negative grade need rebalancing and grading (M7, M4).
-- [ ] Open: Q-12 (benchmark one-sided after a large move) to be decided before M4.
-- [ ] Open: ADR-031 (vault size, split proposal): the vault is 24,562 B of 24,576 B at the end of M3; M4 is blocked on
-      the decision.
+- [x] Q-12 decided: ADR-032 (deterministic, oracle-bounded benchmark re-centre swap); built and tested in M4.
+- [x] ADR-031 accepted with ADR-031a: the vault was 24,562 B of 24,576 B at the end of M3; the split is the first M4
+      commit and its size is confirmed before any M4 logic is written.
 
 ## M4 — Escrow and bond
 
-**Implements:** `SPEC.md §7.5–7.7, §8.3`; `ACCOUNTING.md §4.1, §5, §6.1`.
+**Implements:** `SPEC.md §7.5–7.7, §8.3, §8.8`; `ACCOUNTING.md §3.3, §4.1, §5, §6.1`; ADR-031a, ADR-032.
 
+Order of work: the settlement-engine / lens split (no behaviour change, size confirmed) first; then the benchmark
+re-centre swap (T-21); then grading, escrow and bond, all settlement-path logic in `HoldfastSettlement` or an existing
+library, never in the vault.
+
+- [ ] Split: `HoldfastSettlement`, `HoldfastLens`, single oracle call site; vault runtime under about 20 kB.
+- [ ] Benchmark re-centre swap with reference pool plumbing (ADR-032); T-21 test over three periods.
 - [ ] Escrow accrue / claw / vest / `claimCuratorFees`.
 - [ ] Bond post / cover / delayed withdrawal / retire / replace; `curatorActive` and `curatorLiable` logic.
 - [ ] Tests: Examples 1–3 through real settlements; T-10, T-11; I-05, I-06.

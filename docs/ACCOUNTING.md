@@ -82,6 +82,26 @@ derived from the oracle price `P`; the **liquidity actually added** must be comp
 stay in `benchmarkIdle`. Adding liquidity is only allowed when `deviationBps(spot, P) ≤ maxOracleDeviationBps`
 (otherwise an attacker could push spot, let us add at a bad ratio, and swap back against us — `SECURITY.md T-07`).
 
+**Inventory balancing swap (ADR-032, `SECURITY.md T-21`).** After a price move beyond the old range the benchmark holds
+one token only, and a range containing `P` cannot be filled from one token. Before adding liquidity the re-centre
+therefore swaps `benchmarkIdle` into the ratio the new range needs at `P`. With `sqrtLo`, `sqrtHi` the range's roots
+and `p = P² / 2^192` (quote per token0):
+```
+need0 = (sqrtHi − sqrtP) × 2^96 / (sqrtP × sqrtHi)  per unit liquidity   (0 if sqrtP ≥ sqrtHi)
+need1 = (sqrtP − sqrtLo) / 2^96                      per unit liquidity   (0 if sqrtP ≤ sqrtLo)
+rho   = need0 × p / (need0 × p + need1)              value share of token0   (round DOWN)
+W     = value(idle0, idle1, P)
+t0    = rho × W / p            t1 = W − t0 × p                            (targets; t0 round DOWN)
+idle0 > t0 :  sell token0, amountIn = idle0 − t0
+else       :  sell token1, amountIn = idle1 − t1                          (round DOWN)
+```
+Direction and size depend only on `P`, the range and the balances. The reference-pool swap's price limit keeps
+`amountOut ≥ oracleMinOut = ⌈oracleQuote(amountIn) × (BPS − maxSwapSlippageBps) / BPS⌉` (§7) by construction, using
+`sqrt(1 − x) ≈ 1 − x/2` with `x = 1 − (BPS − maxSwapSlippageBps) / BPS × 1 / (1 − refFee)`, which is never less
+restrictive than the exact root. The swap fills only as far as the limit allows; the rest stays idle and the add of
+liquidity uses what the balances then allow. Fee and impact lower the benchmark's value between `B1` and the next `B0`
+(a gap cost, §9.2 and ADR-007) and are borne by depositors through the residual. `BenchmarkSwapped` records the amounts.
+
 **Clamped benchmark at extreme prices.** When `centre ± benchmarkHalfWidthTicks` crosses a usable-tick bound the
 range is clamped, so near `MIN_TICK`/`MAX_TICK` it is *narrower* than `benchmarkHalfWidthTicks` (at the very edge
 it is one-sided). Grading stays valid because the grade never assumes a nominal width: it compares

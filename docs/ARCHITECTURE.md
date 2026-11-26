@@ -29,6 +29,8 @@
 |---|---|---|---|
 | `HoldfastHook` | v4 hook (`BaseHook` from OZ uniswap-hooks) | Permissions; liquidity & donate gating; period boundary detection; snapshot trigger; vault range mirror; time-in-range tracking | No |
 | `HoldfastVault` | `IUnlockCallback`, `Ownable2Step` | Owns both positions; ERC-6909 custody; tranche ledger; epochs; settlement; curator rebalances; keeper policy; bond; escrow; parameters | No |
+| `HoldfastSettlement` | stateless, pure | Computation only: grade, fee, skill cover, outflow fraction, benchmark swap plan, reconciliation, period record. Holds no assets, claims or state; no privileged caller; its address is a vault immutable (ADR-031, ADR-031a) | No |
+| `HoldfastLens` | stateless view | Decodes the vault's struct views (`params`, `policy`, `buckets`, `frozenQuantities`, `periodRecord`, `bondInfo`, `curatorInfo`) from raw slots read with the vault's `extsload` (ADR-031a) | No |
 | `TrancheToken` ×2 | ERC-20 | Share tokens `hfSTABLE` and `hfACTIVE`; deployed by the vault's constructor; mint/burn restricted to the vault (immutable minter) | No |
 | `ChainlinkOracleAdapter` | `IPriceOracle` | Chainlink feed → `(sqrtPriceX96, updatedAt)` in raw token units; validity; L2 sequencer check. The vault applies `maxOracleAge` (ADR-018) | No |
 | `MockPriceOracle` | `IPriceOracle` | Testnet/demo price source, owner-settable | No (demo only) |
@@ -186,10 +188,13 @@ Anyone ──settlePeriod()──► Vault
      3. waterfall → new S, J                                 (ledger only)
      4. withdrawals + vested curator escrow: remove fraction f of both positions + idle → payout buckets
      5. deposits: value pending at price, mint shares at post-waterfall pps, enforce min junior ratio
-     6. benchmark: remove all, re-centre on oracle tick at immutable width, add max liquidity, rest idle
+     6. benchmark: remove all, re-centre on oracle tick at immutable width, balance the inventory with an
+        oracle-bounded swap on the reference pool (skipped, never reverted, on any guard; ADR-032), add max
+        liquidity, rest idle
      7. redeploy strategyIdle into the current vault range (no swap)
      8. record period N+1 start values (V0, B0) at settlement price
   Vault ──setPeriod(periodEnd') / setActiveRange──► Hook
+  Vault re-checks S + J + E == A_live from its own valuation, else reverts SettlementIdentityViolated (ADR-031a)
   emit PeriodSettled(...)
 ```
 

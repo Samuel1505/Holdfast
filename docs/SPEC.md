@@ -65,9 +65,16 @@ can remove the vault's liquidity, and nobody else can hold a position (adds are 
 
 ### 3.2 `HoldfastVault`
 
-Immutables: `poolManager`, `hook`, `token0`, `token1`, `fee`, `tickSpacing`, `benchmarkHalfWidthTicks`,
-`stableToken`, `activeToken` (deployed by the vault's constructor), `minRequestQuote`, `minBenchmarkLiquidity`, `VAULT_SALT = bytes32(uint256(1))`,
+Immutables: `poolManager`, `hook`, `settlement` (the `HoldfastSettlement` engine; ADR-031a), `token0`, `token1`, `fee`,
+`tickSpacing`, `benchmarkHalfWidthTicks`, `stableToken`, `activeToken` (deployed by the vault's constructor),
+`minRequestQuote`, `minBenchmarkLiquidity`, `VAULT_SALT = bytes32(uint256(1))`,
 `BENCHMARK_SALT = bytes32(uint256(2))`. The oracle and reference pool are *not* immutable (`PARAMETERS.md §3`).
+
+`HoldfastSettlement` is a stateless, pure computation contract (grade, fee, cover, outflow fraction, benchmark swap
+plan, reconciliation, period record). It holds no assets and no claims and has no privileged caller. The vault passes
+it values and applies what it returns, and re-checks `S + J + E == A_live` itself before committing (§8.4,
+`SettlementIdentityViolated`). `HoldfastLens` is a stateless view contract that decodes the vault's struct views
+from raw slots (`extsload`); it is not part of custody.
 
 `benchmarkHalfWidthTicks` is immutable for the life of the vault: the benchmark definition MUST NOT change.
 
@@ -325,6 +332,10 @@ needs no spot guard.
 - Depositor PnL `G = D1 − (S0 + J0)`.
 - Allocate per `A§6.2`: StableLP target from gains first, ActiveLP residual; losses to ActiveLP first.
 
+After the unlock the vault values its live positions and idle buckets at `P` (`A_live`) and asks the engine to
+reconcile (`A§9.2`). It MUST revert `SettlementIdentityViolated()` unless the returned `S + J + E == A_live`, before
+writing any ledger, record or period state (ADR-031a).
+
 ### 8.5 Outflows (`A§8.3`)
 Total outflow value `O = withdrawValue(S) + withdrawValue(J) + E_vest`. Fraction `f = O / (A1 + coverBond)`
 (round down; `A§8.3`).
@@ -352,12 +363,23 @@ Used only when the oracle has been unavailable for longer than `maxOracleOutage`
 - The benchmark is **not** re-centred (no oracle); `V0`/`B0` are recomputed at the next healthy settlement.
 - Emits `DegradedSettlement(periodIndex)`.
 
-### 8.8 Benchmark re-centre (`A§3.3`)
+### 8.8 Benchmark re-centre (`A§3.3`, ADR-032)
 - Remove all benchmark liquidity (collect fees) into `benchmarkIdle`.
 - New range: centre = `RangeLib.alignDown(TickMath.getTickAtSqrtPrice(P), tickSpacing)`,
   `[centre − benchmarkHalfWidthTicks, centre + benchmarkHalfWidthTicks]`.
-- Add max liquidity for `benchmarkIdle` amounts at `P`; leftover stays in `benchmarkIdle`. **No swap.**
-- Rebalance the benchmark's size towards `benchmarkBps × A` only via inflows/outflows (never by trading).
+- **Balance the inventory (deterministic swap).** A range containing `P` needs both tokens, but after a one-directional
+  move the benchmark's inventory is single-sided. `HoldfastSettlement.planBenchmarkSwap` computes, from `P`, the new
+  range and `benchmarkIdle` alone, the direction and amount that bring `benchmarkIdle` to the ratio the range needs at `P`
+  (`A§3.3`). If the plan is non-zero the vault swaps that amount on the **reference pool** (never the curated pool;
+  §7.3) inside the same unlock, with `sqrtPriceLimitX96` derived from `P` and `maxSwapSlippageBps` so that
+  `amountOut ≥ oracleMinOut` holds by construction (`A§7`). No curator, keeper or caller input is involved.
+- The swap is skipped, not reverted, if: no reference pool is configured; the reference pool's spot is more than
+  `maxOracleDeviationBps` from `P`; its spot is already beyond the price limit; or the plan is zero. Settlement MUST NOT
+  fail because of the reference pool (rule 3). A skip emits `BenchmarkSwapSkipped(periodIndex, reason)`; a swap emits
+  `BenchmarkSwapped`.
+- Add max liquidity for `benchmarkIdle` amounts at the curated pool's spot; leftover stays in `benchmarkIdle`.
+- Rebalance the benchmark's size towards `benchmarkBps × A` only via inflows/outflows and this inventory swap. The
+  strategy redeploy (§8.9) remains swap-free.
 
 ### 8.9 Redeploy and open next period
 - Add max liquidity from `strategyIdle` into the current vault range (no swap), if the range is valid.

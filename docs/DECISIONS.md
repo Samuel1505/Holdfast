@@ -335,7 +335,9 @@ constructor therefore rejects such a token1.
 quote tokens.
 
 ## ADR-027 — `onBoundary` gas target, batched reads, and an oracle gas cap (resolves Q-10; amends ADR-023)
-**Status:** Accepted (M1 review)
+**Status:** Accepted (M1 review). Decisions 1 (the 150,000 target) and 4 (the limit as 2x the steady-state gas) are
+superseded by ADR-030 decisions 5 and 6: `BOUNDARY_GAS_LIMIT = 450,000` and `BOUNDARY_GAS_RESERVE = 100,000`.
+Decisions 2 and 3 (batched reads, oracle gas cap) stand.
 **Context:** ADR-023's 60k target is unreachable (Q-10): one cold position read alone is about 35k.
 **Decision:**
 1. **Target.** `onBoundary` ≤ 150,000 gas in steady state.
@@ -408,7 +410,8 @@ logic are still to come.
 **Consequences:** Q-11 is resolved by this policy; the trigger above governs any split.
 
 ## ADR-030 — M3 scope, freeze gas budget, and what "never zeroed" can guarantee
-**Status:** Proposed (M3; pending human review)
+**Status:** Accepted (M3 review). Its measured gas numbers supersede ADR-027 decisions 1 and 4 and ADR-023's
+50,000 reserve.
 **Context:** M3 adds the freeze, the hook's boundary trigger and `settlePeriod` up to the benchmark re-centre and
 redeploy. Measuring them changed two assumptions of ADR-023 and ADR-027.
 **Decision:**
@@ -444,7 +447,8 @@ redeploy. Measuring them changed two assumptions of ADR-023 and ADR-027.
 **Consequences:** `SPEC.md §4.5, §5.1, §8`, `PARAMETERS.md`, `SECURITY.md T-20` and `ROADMAP.md M3` amended.
 
 ## ADR-031 — Vault size: the M3 vault is at the limit, so a split is proposed before M4
-**Status:** Proposed (M3; needs human decision before M4 starts)
+**Status:** Accepted with two amendments and one rejection, recorded as ADR-031a (M3 review). Where this text and
+ADR-031a differ, ADR-031a governs.
 **Context:** ADR-029 set ~20 kB after M4 as the trigger for a split proposal. M3 already reached 24,918 B against the
 24,576 B limit and `make build` failed. Only micro-trims got it back under (below), leaving a 14 B margin, so the
 trigger fired one milestone early. Lowering `optimizer_runs` to 1 saves only ~200 B, so tuning cannot help.
@@ -491,6 +495,82 @@ vault never applies an output that breaks I-02.
 **Decision needed:** approve, amend or reject before M4 starts. Until then M4 is blocked on size: any grading,
 escrow or bond code added to the current vault will not compile under the limit.
 
+## ADR-031a — Amendments to ADR-031: immutable engine, identity re-check, no linked-library variant, lens
+**Status:** Accepted (M3 review)
+**Context:** ADR-031 proposed `HoldfastSettlement`, `HoldfastLens` and a single oracle call site to bring the vault
+back under the size limit before M4. The review accepted it with the changes below.
+**Decision:**
+1. **The engine address is a vault immutable.** `HoldfastSettlement` is deployed first, and its address is a
+   constructor argument of the vault (`VaultConfig.settlement`), stored as an `immutable`. There is no setter, owner
+   or timelocked. The engine is stateless and has no privileged caller, so unlike the hook it needs no back-binding.
+   Changing the engine means deploying a new vault.
+2. **The vault re-checks the accounting identity before it commits.** After the settle unlock the vault values its own
+   live positions and idle buckets at the settlement price (`A_live`, from `PositionValuation`, not from the engine)
+   and requires the engine's reconciled `S + J + E == A_live` (ACCOUNTING.md §9.2). On mismatch the settlement reverts
+   with `SettlementIdentityViolated()`; no state is written. The check catches an engine that fails to conserve
+   value. It cannot catch a wrong-but-conserving number (for example a wrong fee), which is why the engine is
+   immutable, pure, and tested like a library; the vault additionally keeps checked arithmetic on every ledger write
+   (a cover larger than the bond or the escrow reverts instead of wrapping).
+3. **The external-library alternative is rejected.** An `external` library function is called through the same
+   `DELEGATECALL`/linking machinery as a separate contract, so it costs the same hand-off and adds a
+   library-address step to every deployment script, while buying nothing a separate contract does not. It also runs
+   with the vault's storage and balances in reach, which is a weaker trust boundary than a contract that has none.
+4. **`HoldfastLens` is split out as proposed.** The vault exposes `extsload(bytes32)` and `extsload(bytes32, uint256)`
+   (a few bytes, mirroring the PoolManager's own) and the lens decodes `params`, `policy`, `buckets`,
+   `frozenQuantities`, `periodRecord`, `bondInfo` and `curatorInfo` from raw slots. `IHoldfastVault` keeps the scalar
+   views; the struct views move to `IHoldfastLens`. The lens holds no state; a test pins every slot constant by
+   comparing the decoded value with the value written through the vault.
+5. **One oracle call site** as proposed.
+6. **Size target.** The vault runtime is back under about 20 kB after the split, measured with
+   `forge build --sizes` before any M4 code (not merely under 24,576 B), and re-measured at the end of M4 together
+   with the engine and the lens.
+**Consequences:** `ARCHITECTURE.md §2`, `SPEC.md §3.2`, `PARAMETERS.md §1`, `DEPLOYMENT.md` (deploy order: engine, hook,
+vault, lens), `CLAUDE.md §5` and `ROADMAP.md` amended. ADR-029's trigger is satisfied and its item 4 is superseded.
+
+## ADR-032 — Benchmark re-centre may swap, deterministically and oracle-bounded (resolves Q-12)
+**Status:** Accepted (M3 review)
+**Context:** Q-12. After a price move beyond the benchmark's range its inventory is single-sided (all token1 after a
+rise, all token0 after a fall). A range centred on the new oracle price needs both tokens, so with "no swap, ever"
+(SPEC.md §8.8 as written) the re-centre deploys no liquidity and the benchmark earns nothing in the next period. Grading
+then compares the vault against a benchmark that earned zero fees, which favours the curator. The skip-the-fee patch
+proposed in Q-12 option (d) only hides that: it withholds the curator's fee but leaves the benchmark broken, and it
+costs honest curators their fee for a period in which the benchmark, not they, failed.
+**Decision:**
+1. **SPEC.md §8.8 and ACCOUNTING.md §3.3 are corrected.** After removing the benchmark's liquidity into
+   `benchmarkIdle` and before adding the new range, settlement swaps `benchmarkIdle` through the reference pool (ADR-005,
+   SPEC.md §7.3, never the curated pool) into the ratio the new range needs at the oracle price. "No swap" now applies only
+   to the strategy redeploy (§8.9).
+2. **Direction and size come only from the oracle price and the target range.** With `[lo, hi]` the new range and
+   `P` the settlement price, the value share of token0 the range needs is
+   `rho = need0 * p / (need0 * p + need1)` with `need0`, `need1` the amounts a unit of liquidity needs at `P` and
+   `p = P^2` in quote per token0; the benchmark's value is `W = value(idle0, idle1, P)`; the target holdings are
+   `t0 = rho * W / p` and `t1 = W - t0 * p`. If `idle0 > t0` it sells `idle0 - t0` token0; otherwise it sells
+   `idle1 - t1` token1. A range that lies wholly on one side of `P` (extreme clamps) needs only that token. No curator,
+   keeper or caller supplies any input. The plan is a pure function (`HoldfastSettlement.planBenchmarkSwap`) and is
+   fuzzed.
+3. **Same safety machinery as curator rebalance, but a refusal skips the swap and never reverts.** Withdrawals must
+   not depend on a reference pool (CLAUDE.md rule 3), so every guard turns into "no swap this settlement":
+   no reference pool configured; reference-pool spot more than `maxOracleDeviationBps` from `P`; the reference spot
+   already beyond the price limit below; or a plan of zero. The swap itself runs with a `sqrtPriceLimitX96` derived
+   from the oracle price and `maxSwapSlippageBps`, which makes `amountOut >= oracleMinOut` hold by construction (the
+   average execution price is no worse than the limit price, and the limit includes the reference pool's fee), so it
+   cannot fail on slippage; it fills as much as the limit allows and the rest stays idle. The limit is approximated
+   with `sqrt(1 - x) ~ 1 - x/2`, which is never less restrictive than the exact root (T-21).
+4. **No size cap beyond the benchmark itself.** The swap is bounded by `benchmarkIdle`, which is `benchmarkBps` of `A`
+   (default 0.1%). `maxSwapBps` (a share of `V`) is not applied.
+5. **The cost of the swap is a gap cost.** Fee and impact reduce the benchmark's value between `B1` and the next `B0`;
+   `B0` is re-based from live state after the re-centre (SPEC.md §8.9), so the cost is in neither period's grade and is
+   borne by depositors through the residual (ADR-007's gap approximation). It is bounded by `maxSwapSlippageBps` of a
+   swap of at most half of a 0.1% position.
+6. **Pull-forward:** the swap needs a reference pool, so `queueReferencePool` and `applyReferencePool` (listed in
+   PARAMETERS.md §3, ROADMAP M8) are implemented in M4 with their final semantics; the rebalance that uses the same
+   pool stays in M7. Events: `BenchmarkSwapped`, `BenchmarkSwapSkipped(reason)`.
+7. **Regression guard.** The M4 test replays a large one-directional move, shows that the old logic would deploy no
+   liquidity (computed in the test from the same balances with `LiquidityAmounts`), and shows the fix redeploying fully
+   across three consecutive periods, one of them a partial reversal.
+**Consequences:** `SPEC.md §8.8`, `ACCOUNTING.md §3.3`, `SECURITY.md` (T-21), `ARCHITECTURE.md §5.5`, `ROADMAP.md M4`
+amended. Q-12 closed. Q-13 (below) records the same latent issue for `keeperRebalance`.
+
 ---
 
 ## Open questions
@@ -501,7 +581,7 @@ escrow or bond code added to the current vault will not compile under the limit.
 | Q-2 | Reference pool on Sepolia for rebalance swaps | Deploy our own no-hook pool of the same mock pair with deep liquidity in the demo script |
 | Q-3 | Should bond accept token0 as well? | token1 only |
 | Q-4 | Per-period bond cover cap default | uncapped (`bondCoverCapBps = 10000`) |
-| Q-12 | After a price move beyond the benchmark's range its inventory is single-sided, so re-centring on the new oracle price adds no liquidity (a range containing the price needs both tokens) and the benchmark earns nothing in the next period (found by `test_settle_recentres...`). Grading then compares the vault with a benchmark that earned zero fees, which favours the curator. | Leave SPEC §8.8 as written (no swap, ever) and decide before M4 builds grading on `B`. Options: (a) accept and disclose; (b) let the re-centre place the range on the side of the price the inventory can fill, which breaks 'oracle-centred'; (c) fund the benchmark from `strategyIdle` pro-rata at re-centre, which mixes the two sides; (d) skip the performance fee for a period whose benchmark was undeployed. Recommendation: (d), as the least invasive and the most conservative for depositors. |
+| Q-13 | `keeperRebalance` (SPEC.md §7.4) re-centres with no swap and leaves the excess token in `strategyIdle`. After a one-directional move beyond the vault's range the idle inventory is single-sided, so a centred range cannot be filled and the passive-mode vault keeps most of its capital out of the pool, the same defect ADR-032 fixes for the benchmark. | Resolve at M7 with the keeper path (an oracle-bounded, deterministic re-centre swap like ADR-032, or an explicit decision to accept and disclose). Not changed in M4. Until then `keeperRebalance` stays as specified. |
 
 
-Q-11 was resolved by ADR-029. Q-10 was resolved by ADR-027. Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.
+Q-12 was resolved by ADR-032. Q-11 was resolved by ADR-029. Q-10 was resolved by ADR-027. Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.

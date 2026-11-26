@@ -105,6 +105,22 @@ ActiveLP only via an explicit owner `sweepUnaccounted` that itself is in `PARAME
 *Mitigation:* fees escrowed one full period and clawed first (`A§6.1`).
 *Test:* Example 3 in `ACCOUNTING.md`.
 
+### T-21 Benchmark starvation after a one-directional move
+*Attack:* none needed; it is a failure of the rule. After a large move the benchmark's inventory is single-sided, so
+re-centring on the new oracle price adds no liquidity (a range containing the price needs both tokens). The benchmark
+then earns nothing in the next period while the vault does, the grade compares against a position that earned zero
+fees, and the curator is overpaid. A curator who expects a trending market profits from the omission.
+*Mitigation:* the re-centre balances the benchmark's inventory with a deterministic swap through the reference pool
+(`SPEC §8.8`, ADR-032): direction and size from the oracle price, the new range and the balances only; same guards as
+a curator rebalance (`maxOracleDeviationBps`, `oracleMinOut`, `maxSwapSlippageBps`) enforced by a price limit; any
+refusal skips the swap rather than reverting, so withdrawals never depend on the reference pool (rule 3).
+*Residual risk:* with no reference pool configured, or one more than `maxOracleDeviationBps` from the oracle, the swap is
+skipped and the benchmark stays under-deployed for that period (`BenchmarkSwapSkipped` is the signal). Deployment
+requires a reference pool (`DEPLOYMENT.md`); `keeperRebalance` has the same latent defect and is tracked as Q-13 (M7).
+*Test:* `test/integration/BenchmarkStarvation.t.sol`: a large one-directional move; the old logic's deployable
+liquidity is zero (regression guard); the fix redeploys fully across three consecutive periods, one a partial reversal;
+plus the fuzzed plan and every skip path.
+
 ### T-12 Swap DoS via the hook
 *Attack:* make the boundary callback revert or burn gas on every swap.
 *Mitigation:* `try/catch` with `BOUNDARY_GAS_LIMIT`; "fired" flag set before the call; `afterSwap` O(1)
