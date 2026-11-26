@@ -275,4 +275,28 @@ contract PriceMathTest is Test {
         assertGe(dev, exactFloor); // never understated
         assertLe(dev, exactFloor + 1); // at most 1 bps above exact
     }
+
+    // ─── isFresh (ADR-018: the vault owns staleness) ─────────────────────────────────────────────
+
+    function test_isFresh_acceptsAgeUpToAndIncludingMax() public pure {
+        assertTrue(PriceMath.isFresh(Q96, 1000, 1000, 3600));
+        assertTrue(PriceMath.isFresh(Q96, 1000, 4600, 3600));
+        assertFalse(PriceMath.isFresh(Q96, 1000, 4601, 3600));
+    }
+
+    function test_isFresh_rejectsZeroPriceAndFutureTimestamps() public pure {
+        assertFalse(PriceMath.isFresh(0, 1000, 1000, 3600));
+        assertFalse(PriceMath.isFresh(Q96, 1001, 1000, 3600));
+    }
+
+    function testFuzz_isFresh_matchesDefinition(
+        uint160 p,
+        uint64 updatedAt,
+        uint64 nowTs,
+        uint32 maxAge
+    ) public pure {
+        bool expected = p != 0 && updatedAt <= nowTs && uint256(nowTs) - updatedAt <= maxAge;
+        assertEq(PriceMath.isFresh(p, updatedAt, nowTs, maxAge), expected);
+    }
 }
+

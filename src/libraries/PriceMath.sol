@@ -99,6 +99,23 @@ library PriceMath {
         amountOutMin = FullMath.mulDivRoundingUp(quote, BpsMath.complementBps(slippageBps), BpsMath.BPS);
     }
 
+    /// @notice Whether an oracle reading may be used: non-zero, not from the future, and at most `maxAge` old.
+    /// @dev ADR-018: the vault, not the oracle, owns staleness. A reading exactly `maxAge` old is fresh.
+    /// @param sqrtPriceX96 The reported price.
+    /// @param updatedAt Unix timestamp (seconds) the oracle reports for it.
+    /// @param nowTimestamp Current unix time in seconds.
+    /// @param maxAge Maximum accepted age in seconds.
+    /// @return True if the reading is usable.
+    function isFresh(
+        uint160 sqrtPriceX96,
+        uint64 updatedAt,
+        uint64 nowTimestamp,
+        uint32 maxAge
+    ) internal pure returns (bool) {
+        // forge-lint: disable-next-line(block-timestamp)
+        return sqrtPriceX96 != 0 && updatedAt <= nowTimestamp && uint256(nowTimestamp) - updatedAt <= maxAge;
+    }
+
     /// @notice Deviation of spot from the oracle, in basis points of the oracle price.
     /// @dev ACCOUNTING.md §2.3, evaluated on the square roots so it stays exact where `priceX96` floors to 0:
     ///      `(hi - lo)(hi + lo) * BPS / oracleSqrt^2`, rounded UP at each division (conservative). If spot is at
