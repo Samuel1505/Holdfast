@@ -388,6 +388,25 @@ later milestones, and writing the seed against the pinned sources fixed several 
    swap whose limit equals the current price; the invariant was not weakened.
 **Consequences:** `SPEC.md §4.7, §5.2`, `ROADMAP.md M2`, `TESTING.md §2` and `IHoldfastHook` NatSpec amended.
 
+## ADR-029 — Contract size strategy (resolves Q-11)
+**Status:** Accepted (M2 review)
+**Context:** `HoldfastVault` is 14.3 kB of the 24.5 kB runtime limit after M2, and settlement, epochs, curator and bond
+logic are still to come.
+**Decision:**
+1. **Orchestrate, don't compute.** From M3 on, any logic that needs no direct storage access goes into the pure
+   libraries (`Grading`, `Waterfall`, `EpochMath`, `RangeLib`, `PriceMath`, plus `PoolReader` for batched pool reads).
+   A vault function reads storage, calls a library function, writes the result back and emits the event. This is
+   done while writing each milestone, not as a refactor afterwards.
+2. **Be honest about what that buys.** `internal` library functions are inlined into the caller, so this rule keeps
+   the vault readable and every formula unit-testable, but it does **not** by itself shrink the vault's bytecode. Size
+   relief needs `external` library functions (deployed and linked) or the split below.
+3. **Measure at every milestone end** from M3 and report it in the milestone summary.
+4. **Trigger.** If the vault is still above ~20 kB after M4, a split is proposed as its own ADR before M5 starts:
+   a non-custodial `HoldfastSettlement` contract the vault calls into. The vault stays the sole custodian (CLAUDE.md
+   rule 2): the settlement contract holds no assets and no 6909 claims and returns computed results (new ledger
+   values, liquidity deltas, record fields) for the vault to apply.
+**Consequences:** Q-11 is resolved by this policy; the trigger above governs any split.
+
 ---
 
 ## Open questions
@@ -398,7 +417,6 @@ later milestones, and writing the seed against the pinned sources fixed several 
 | Q-2 | Reference pool on Sepolia for rebalance swaps | Deploy our own no-hook pool of the same mock pair with deep liquidity in the demo script |
 | Q-3 | Should bond accept token0 as well? | token1 only |
 | Q-4 | Per-period bond cover cap default | uncapped (`bondCoverCapBps = 10000`) |
-| Q-11 | `HoldfastVault` is 14.3 kB of 24.5 kB at M2 and M3-M8 (settlement, epochs, curator, bond, timelocks) are still to come; they may not fit. | Keep logic in internal libraries now. At M4 measure; if above ~20 kB, move settlement into an external library (linked, not delegatecall-proxied) or a module contract, by ADR. Do not raise `optimizer_runs` to shrink code without an ADR. |
 
 
-Q-11 is open (below). Q-10 was resolved by ADR-027. Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.
+Q-11 was resolved by ADR-029. Q-10 was resolved by ADR-027. Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.

@@ -205,6 +205,7 @@ All commands go through the `Makefile` so humans, CI, and agents run the same th
 | `make build` | `forge build --sizes` (fails if any contract > 24,576 bytes) |
 | `make test` | full suite except fork |
 | `make test-unit` / `test-integration` / `test-invariant` / `test-security` | individual suites |
+| `make invariant-fast` | invariant suites at 50 runs × 100 depth for local iteration (CI keeps 256 × 500) |
 | `make test-fork` | fork tests (needs `UNICHAIN_RPC_URL` / `UNICHAIN_SEPOLIA_RPC_URL`) |
 | `make coverage` | `forge coverage --ir-minimum --report lcov` + gate check |
 | `make snapshot` | `forge snapshot` → `.gas-snapshot` (commit it) |

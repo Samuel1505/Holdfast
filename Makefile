@@ -53,6 +53,13 @@ test-invariant: export FOUNDRY_PROFILE = invariant
 test-invariant: ## Invariant suites at 256 runs x 500 depth (profile "invariant")
 	$(call run_suite,invariant,test/invariant,)
 
+.PHONY: invariant-fast
+invariant-fast: export FOUNDRY_PROFILE = invariant
+invariant-fast: export FOUNDRY_INVARIANT_RUNS = 50
+invariant-fast: export FOUNDRY_INVARIANT_DEPTH = 100
+invariant-fast: ## Invariant suites at 50 runs x 100 depth for local iteration (CI keeps 256 x 500)
+	$(call run_suite,invariant (fast),test/invariant,)
+
 .PHONY: test-security
 test-security: ## One test file per threat in SECURITY.md
 	$(call run_suite,security,test/security,)
