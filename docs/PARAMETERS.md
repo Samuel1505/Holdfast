@@ -29,7 +29,8 @@
 ## 2. Owner-tunable (bounded, queued, effective next period)
 
 Every change is `queueParam(id, value)` → applies at the first settlement after `paramDelay` has elapsed.
-Values outside bounds MUST revert at queue time.
+Values outside bounds MUST revert at queue time. The same bounds (`ParamBounds`) are enforced on the initial
+parameters and the default policy at vault construction (ADR-028).
 
 | Name | Unit | Default | Min | Max | Notes |
 |---|---|---|---|---|---|

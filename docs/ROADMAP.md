@@ -35,13 +35,17 @@
 
 **Implements:** `SPEC.md §3, §4.1–4.4, §4.7`; `ARCHITECTURE.md §2–3`; `V4_INTEGRATION.md §2, §4–6.1`.
 
-- [ ] `HoldfastHook` with exact permissions; address mined in fixture via `HookMiner`.
-- [ ] `bindVault`, `beforeInitialize` checks, `beforeAddLiquidity` gate, `beforeDonate` revert.
-- [ ] `HoldfastVault` constructor, `initialize(sqrtPriceX96)`, `unlockCallback` dispatcher, 6909 bucket ledger.
-- [ ] Owner-only `seed(amount0, amount1)` used once at deployment to create both positions and mint seed
+- [x] `HoldfastHook` with exact permissions; address mined in fixture via `HookMiner`.
+- [x] `bindVault`, `beforeInitialize` checks, `beforeAddLiquidity` gate, `beforeDonate` revert.
+- [x] `HoldfastVault` constructor, `initialize(sqrtPriceX96)`, `unlockCallback` dispatcher, 6909 bucket ledger.
+- [x] Owner-only `seed(amount0, amount1)` used once at deployment to create both positions and mint seed
       ActiveLP shares (`DEPLOYMENT.md §5`).
-- [ ] `setPeriod` stores index and end and clears `boundaryFired`; test `test_setPeriod_clearsBoundaryFired` (ADR-017).
-- [ ] Tests: T-01, T-02; I-01 and I-03 assertions in a simple handler.
+- [x] `setPeriod` stores index and end and clears `boundaryFired`; test `test_setPeriod_clearsBoundaryFired` (ADR-017).
+- [x] Tests: T-01 (router and `PositionManager`), T-02; I-01 and I-03 assertions in a simple handler; every unlock
+      path ends with zero unsettled deltas.
+
+ADR-028 records what M2 pulled forward (`TrancheToken`, `MockPriceOracle`, `ParamBounds`, `afterSwap` tracking) and
+what it deliberately leaves for later (bond, `curatorActive`/`curatorLiable` at seed: M4).
 
 ## M3 — Periods, freeze, grading
 

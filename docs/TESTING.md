@@ -60,7 +60,7 @@ test/
 │   │   ├── TraderHandler.sol    ← random swaps incl. large price pushes
 │   │   ├── KeeperHandler.sol    ← settle / keeperRebalance at random times
 │   │   └── OracleHandler.sol    ← price moves, staleness, outages
-│   ├── HoldfastInvariants.t.sol ← I-01 .. I-12
+│   ├── HoldfastInvariants.t.sol ← I-01 .. I-12 (M2: I-01, I-03, swap-path and donation guarantees; `handlers/PoolHandler.sol`)
 │   └── GhostLedger.sol          ← ghost variables mirroring expected claims
 ├── security/
 │   └── T-01_ExternalLiquidity.t.sol … T-19_UnsupportedTokens.t.sol   (one file per threat)

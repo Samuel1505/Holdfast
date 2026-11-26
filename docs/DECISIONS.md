@@ -350,6 +350,44 @@ quote tokens.
    `gasleft()` precheck formula is unchanged. The M3 test `onBoundary gas < BOUNDARY_GAS_LIMIT / 2` still holds.
 **Consequences:** `ROADMAP.md M3`, `SPEC.md §5.1`, `PARAMETERS.md` and `SECURITY.md T-20` amended. Q-10 closed.
 
+## ADR-028 — M2 scope, pull-forwards, and seed accounting
+**Status:** Proposed (M2; pending human review)
+**Context:** M2 (hook, vault skeleton, custody) cannot be finished without a few items that `ROADMAP.md` places in
+later milestones, and writing the seed against the pinned sources fixed several details the specs left open.
+**Decision:**
+1. **Pulled forward, unchanged in behaviour:** `TrancheToken` (M5; the constructor deploys both tokens and `seed`
+   mints), `MockPriceOracle` (M3; `seed` prices at the oracle), `ParamBounds` (M8; the constructor must validate
+   every parameter and the default policy with the same bounds `queueParam` will use), and the hook's `afterSwap`
+   range tracking (M3; `setActiveRange` re-evaluates `inRange`, so both share `RangeLib.track`). `beforeSwap` only
+   returns the zero delta until M3 adds the boundary trigger.
+2. **No `is IHoldfastVault` yet.** The vault's settlement, epoch, curator and bond surfaces land in M3-M8. Until then
+   it uses qualified names (`revert IHoldfastVault.X`, `emit IHoldfastVault.Y`) and every public function it has is
+   called through `IHoldfastVault` in `HoldfastVault.t.sol` (ABI pinning). It inherits the interface when complete.
+3. **Bucket ledger.** The ERC-6909 buckets of `ARCHITECTURE.md §3` are one storage struct (`LedgerBuckets`, of
+   `PairAmounts`, `uint128` pairs per ADR-023) with a public `buckets()` view and `accountedBalance(currency)`
+   (added to `IHoldfastVault`) for I-01.
+4. **Seed accounting.** `J` is set to `A = V0 + B0` measured at the oracle price after the positions exist, not to
+   the contributed value, so `S + J + E == A` holds exactly at seed (I-02) even when spot differs from the oracle
+   inside `maxOracleDeviationBps`. Seed shares are `EpochMath.sharesFor(A, 0, 0, virtualShares)` (ADR-022, ADR-026).
+   Liquidity is sized at **spot** (what the PoolManager charges); the ranges and valuation use the **oracle**.
+   `SpotDeviationTooHigh` guards the add (T-07). Bond, `curatorActive` and `curatorLiable` at seed arrive with M4.
+5. **`SeedTooSmall` has two cases** (value below `100 x minRequestQuote`; benchmark liquidity below
+   `minBenchmarkLiquidity`). A strategy liquidity of zero (reachable only with a strategy range over 99x wider than
+   the benchmark's at an extreme price) has no check of its own: adding zero liquidity to a new position makes the
+   PoolManager revert `CannotUpdateEmptyPosition`, so the seed fails atomically, and an untestable revert path of
+   ours would be dead code.
+6. **`setPeriod` requires `newPeriodEnd > block.timestamp`** in addition to advancing the index and end
+   (SPEC.md §4.7 amended): an end in the past would fire the boundary on the very next swap.
+7. **Token pulls are verified.** `seed` measures what the PoolManager credited on `settle()` and reverts
+   `UnexpectedAmountSettled` for fee-on-transfer tokens (T-19).
+8. **T-01 against the real `PositionManager`.** The test builds v4-periphery's `PositionManager` with inert Permit2,
+   descriptor and WETH addresses (the add is refused before any of them is used). Compiling it needs
+   `lib/v4-periphery/lib/permit2`, so `make install` initialises that one nested submodule.
+9. **Invariant handler flaw found and fixed.** The first `invariant_swapsNeverRevert` run failed because the handler
+   kept swapping at v4's price limit, which v4 itself refuses (`PriceLimitAlreadyExceeded`). The handler now skips a
+   swap whose limit equals the current price; the invariant was not weakened.
+**Consequences:** `SPEC.md §4.7, §5.2`, `ROADMAP.md M2`, `TESTING.md §2` and `IHoldfastHook` NatSpec amended.
+
 ---
 
 ## Open questions
@@ -360,6 +398,7 @@ quote tokens.
 | Q-2 | Reference pool on Sepolia for rebalance swaps | Deploy our own no-hook pool of the same mock pair with deep liquidity in the demo script |
 | Q-3 | Should bond accept token0 as well? | token1 only |
 | Q-4 | Per-period bond cover cap default | uncapped (`bondCoverCapBps = 10000`) |
+| Q-11 | `HoldfastVault` is 14.3 kB of 24.5 kB at M2 and M3-M8 (settlement, epochs, curator, bond, timelocks) are still to come; they may not fit. | Keep logic in internal libraries now. At M4 measure; if above ~20 kB, move settlement into an external library (linked, not delegatecall-proxied) or a module contract, by ADR. Do not raise `optimizer_runs` to shrink code without an ADR. |
 
 
-Q-10 was resolved by ADR-027. Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.
+Q-11 is open (below). Q-10 was resolved by ADR-027. Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.

@@ -125,7 +125,8 @@ swap. Both are re-sized in M3 (ADR-023).
 ### 4.7 Vault-only setters
 - `setActiveRange(int24 lower, int24 upper)` — updates mirror and re-evaluates `inRange` at current tick.
 - `setPeriod(uint64 periodIndex, uint64 periodEnd)` — called at seed (period 0) and at every settlement;
-  stores both values and clears `boundaryFired`.
+  stores both values and clears `boundaryFired`. MUST revert `InvalidPeriod` unless `newPeriodEnd > block.timestamp`
+  and, after the first call, both the index and the end strictly advance (ADR-028).
 - Both MUST revert unless `msg.sender == vault`. These are the hook's only vault-only setters; `bindVault`
   (§4.1) is the only other non-callback state change (ADR-017).
 - `rangeStats()` (view) returns `inRange`, `outOfRangeSince`, and cumulative in-range seconds accrued to
@@ -166,7 +167,8 @@ swap. Both are re-sized in M3 (ADR-023).
   `minBenchmarkLiquidity`. It pulls the tokens from the owner, then in one unlock: creates the benchmark position
   (`§8.8` range, `benchmarkBps` of the amounts) and the strategy position (range = the default policy's
   `keeperHalfWidthTicks` centred on the oracle tick, aligned to `tickSpacing`), mints seed ActiveLP shares to the
-  owner at `pps = PPS_SCALE`, records `V0`/`B0` at the oracle price, computes `curatorActive` and captures
+  owner at the empty-tranche price (`EpochMath.sharesFor(A, 0, 0)`, ADR-022/026), records `V0`/`B0` at the oracle
+  price and sets `J = A = V0 + B0` (ADR-028), computes `curatorActive` and captures
   `curatorLiable`, sets `periodStart = block.timestamp`, calls `hook.setPeriod(0, periodEnd)` and
   `hook.setActiveRange`, and sets the state to `Open`. Emits `Seeded`.
 - The §6 flows MUST revert `NotSeeded` before `seed`.
