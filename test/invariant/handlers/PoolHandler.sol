@@ -13,6 +13,8 @@ import {PoolModifyLiquidityTest} from "v4-core/src/test/PoolModifyLiquidityTest.
 import {PoolSwapTest} from "v4-core/src/test/PoolSwapTest.sol";
 import {PoolDonateTest} from "v4-core/src/test/PoolDonateTest.sol";
 import {MockERC20Decimals} from "../../utils/MockERC20Decimals.sol";
+import {HoldfastVault} from "src/HoldfastVault.sol";
+import {MockPriceOracle} from "src/oracle/MockPriceOracle.sol";
 
 /// @notice M2 handler (TESTING.md §2 `TraderHandler`, reduced): random swaps, random foreign liquidity adds,
 ///         random donations, and time passing, against the seeded curated pool. It keeps ghost counters so the
@@ -27,6 +29,9 @@ contract PoolHandler is CommonBase, StdUtils {
     PoolModifyLiquidityTest internal immutable lpRouter;
     PoolDonateTest internal immutable donateRouter;
     int24 internal immutable tickSpacing;
+    HoldfastVault internal immutable vault;
+    MockPriceOracle internal immutable oracle;
+    address internal immutable oracleOwner;
 
     /// @notice Swaps attempted and swaps that reverted (must stay 0).
     uint256 public swaps;
@@ -34,6 +39,9 @@ contract PoolHandler is CommonBase, StdUtils {
     /// @notice Foreign liquidity adds attempted and adds that succeeded (must stay 0).
     uint256 public foreignAddAttempts;
     uint256 public foreignAddSuccesses;
+    /// @notice Settlements attempted and settlements that completed.
+    uint256 public settleAttempts;
+    uint256 public settleSuccesses;
     /// @notice Donations attempted and donations that succeeded (must stay 0).
     uint256 public donateAttempts;
     uint256 public donateSuccesses;
@@ -48,8 +56,14 @@ contract PoolHandler is CommonBase, StdUtils {
         PoolModifyLiquidityTest lpRouter_,
         PoolDonateTest donateRouter_,
         MockERC20Decimals token0,
-        MockERC20Decimals token1
+        MockERC20Decimals token1,
+        HoldfastVault vault_,
+        MockPriceOracle oracle_,
+        address oracleOwner_
     ) {
+        vault = vault_;
+        oracle = oracle_;
+        oracleOwner = oracleOwner_;
         key = key_;
         swapRouter = swapRouter_;
         lpRouter = lpRouter_;
@@ -126,6 +140,18 @@ contract PoolHandler is CommonBase, StdUtils {
         ++donateAttempts;
         try donateRouter.donate(key, amount0, amount1, "") {
             ++donateSuccesses;
+        } catch {}
+    }
+
+    /// @dev A keeper's attempt: point the (mock) oracle at spot, then settle. It may legitimately revert (period not
+    ///      over, spot guard); the invariants must hold either way.
+    function pokeOracleAndSettle() external {
+        (uint160 sqrtPriceX96,,,) = swapRouter.manager().getSlot0(key.toId());
+        vm.prank(oracleOwner);
+        oracle.setPrice(sqrtPriceX96);
+        ++settleAttempts;
+        try vault.settlePeriod() {
+            ++settleSuccesses;
         } catch {}
     }
 

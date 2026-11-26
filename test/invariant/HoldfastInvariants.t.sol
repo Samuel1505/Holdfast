@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {HoldfastFixture} from "../utils/HoldfastFixture.sol";
 import {PoolHandler} from "./handlers/PoolHandler.sol";
+import {FrozenQuantities, PeriodState} from "src/types/HoldfastTypes.sol";
 
 /// @notice Invariants of the curated pool that hold from M2 on (SECURITY.md §5): I-01 (ledger reconciles with the
 ///         vault's 6909 balances) and I-03 (no foreign liquidity), plus the swap-path and donation guarantees
@@ -12,16 +13,21 @@ contract HoldfastInvariants is HoldfastFixture {
     using StateLibrary for *;
 
     PoolHandler internal handler;
+    uint256 internal seedJ;
 
     function setUp() public {
         _setUpSeededParity();
-        handler = new PoolHandler(curatedKey, swapRouter, modifyLiquidityRouter, donateRouter, token0, token1);
+        (, seedJ,,,) = vault.ledger();
+        handler = new PoolHandler(
+            curatedKey, swapRouter, modifyLiquidityRouter, donateRouter, token0, token1, vault, oracle, address(this)
+        );
         targetContract(address(handler));
-        bytes4[] memory selectors = new bytes4[](4);
+        bytes4[] memory selectors = new bytes4[](5);
         selectors[0] = PoolHandler.swap.selector;
         selectors[1] = PoolHandler.addForeignLiquidity.selector;
         selectors[2] = PoolHandler.donate.selector;
         selectors[3] = PoolHandler.warp.selector;
+        selectors[4] = PoolHandler.pokeOracleAndSettle.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
 
@@ -85,5 +91,40 @@ contract HoldfastInvariants is HoldfastFixture {
     function invariant_vaultHoldsNoErc20_andNoOpenDeltas() public view {
         assertEq(token0.balanceOf(address(vault)) + token1.balanceOf(address(vault)), 0);
         _assertNoUnsettledDeltas();
+    }
+
+    /// @dev The hook's mirror of the schedule and the strategy range always equals the vault's (SPEC.md §4.7, §8.9).
+    function invariant_hookMirrorsVaultSchedule() public view {
+        assertEq(hook.periodIndex(), vault.periodIndex());
+        assertEq(hook.periodEnd(), vault.periodEnd());
+        (int24 lo, int24 hi) = hook.activeRange();
+        assertEq(lo, vault.vaultLower());
+        assertEq(hi, vault.vaultUpper());
+    }
+
+    /// @dev The period state and the frozen quantities agree (ADR-023): `Closing` iff the frozen period index is the
+    ///      running one.
+    function invariant_closingIffFrozenForTheRunningPeriod() public view {
+        FrozenQuantities memory f = vault.frozenQuantities();
+        bool frozen = f.periodIndex == vault.periodIndex();
+        assertEq(frozen, vault.state() == PeriodState.Closing);
+    }
+
+    /// @dev Until grading and the waterfall exist (M4, M5) no settlement may move the claim ledger.
+    function invariant_settlementLeavesClaimLedgerUntouched() public view {
+        (uint256 s, uint256 j, uint256 e,,) = vault.ledger();
+        assertEq(s, 0);
+        assertEq(e, 0);
+        assertEq(j, seedJ);
+    }
+
+    /// @dev The vault's range ticks stay aligned and the benchmark is always the configured width unless clamped.
+    function invariant_rangesStayAlignedAndOrdered() public view {
+        assertEq(vault.vaultLower() % TICK_SPACING, 0);
+        assertEq(vault.vaultUpper() % TICK_SPACING, 0);
+        assertEq(vault.benchLower() % TICK_SPACING, 0);
+        assertEq(vault.benchUpper() % TICK_SPACING, 0);
+        assertLt(vault.benchLower(), vault.benchUpper());
+        assertLt(vault.vaultLower(), vault.vaultUpper());
     }
 }
