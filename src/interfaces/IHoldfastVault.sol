@@ -349,9 +349,30 @@ interface IHoldfastVault {
     error NotSeeded();
 
     /// @notice `seed` contributed less than the required minimum value or liquidity.
-    /// @param valueQuote Contributed value, quote units.
-    /// @param requiredQuote Required minimum, quote units.
+    /// @dev Two cases share this error (SPEC.md §5.2): contributed value below `100 x minRequestQuote`
+    ///      (arguments in quote units) and benchmark liquidity below `minBenchmarkLiquidity` (arguments in v4
+    ///      liquidity units).
+    /// @param valueQuote Contributed value in quote units, or the benchmark liquidity the contribution buys.
+    /// @param requiredQuote Required minimum, in the same unit as `valueQuote`.
     error SeedTooSmall(uint256 valueQuote, uint256 requiredQuote);
+
+    /// @notice `token0` is not strictly below `token1`.
+    /// @param token0 Offending token0.
+    /// @param token1 Offending token1.
+    error TokensNotSorted(address token0, address token1);
+
+    /// @notice The LP fee is the dynamic-fee flag or above the v4 maximum.
+    /// @param fee Offending fee.
+    error InvalidFee(uint24 fee);
+
+    /// @notice The tick spacing is outside the v4 bounds.
+    /// @param tickSpacing Offending spacing.
+    error InvalidTickSpacing(int24 tickSpacing);
+
+    /// @notice The benchmark half-width is zero or not a multiple of the tick spacing.
+    /// @param halfWidthTicks Offending half-width.
+    /// @param tickSpacing Pool tick spacing.
+    error InvalidBenchmarkHalfWidth(uint24 halfWidthTicks, int24 tickSpacing);
 
     // ─── Errors: epoch flows ──────────────────────────────────────────────────────────────────────
 
@@ -789,6 +810,14 @@ interface IHoldfastVault {
 
     /// @notice The curated pool's key.
     function poolKey() external view returns (PoolKey memory);
+
+    /// @notice The sum of every ledger bucket denominated in `currency` (ARCHITECTURE.md §3, I-01). Equals the
+    ///         vault's ERC-6909 balance of `currency` in the PoolManager outside of an unlock.
+    /// @param currency token0 or token1 of the curated pool.
+    /// @return amount Raw token units accounted to the vault.
+    function accountedBalance(
+        Currency currency
+    ) external view returns (uint256 amount);
 
     /// @notice The StableLP share token (`hfSTABLE`).
     function stableToken() external view returns (address);

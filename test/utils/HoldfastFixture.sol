@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Deployers} from "v4-core/test/utils/Deployers.sol";
+import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {Currency} from "v4-core/src/types/Currency.sol";
+import {PoolId} from "v4-core/src/types/PoolId.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {IHoldfastHook} from "src/interfaces/IHoldfastHook.sol";
+import {IHoldfastVault} from "src/interfaces/IHoldfastVault.sol";
+import {HoldfastHook} from "src/HoldfastHook.sol";
+import {HoldfastVault} from "src/HoldfastVault.sol";
+import {MockPriceOracle} from "src/oracle/MockPriceOracle.sol";
+import {CuratorPolicy, Params, VaultConfig} from "src/types/HoldfastTypes.sol";
+import {MockERC20Decimals} from "./MockERC20Decimals.sol";
+
+/// @notice Deploys a real PoolManager (v4-core `Deployers`), two tokens, a mined `HoldfastHook`, a mock oracle, and
+///         a `HoldfastVault`, in stages so tests can stop at any point of the deployment sequence
+///         (DEPLOYMENT.md §4). The test contract is the hook initializer, the vault owner, and the seed provider.
+abstract contract HoldfastFixture is Deployers {
+    using StateLibrary for IPoolManager;
+
+    /// @dev Flags the hook address must carry (SPEC.md §3.1).
+    uint160 internal constant HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG
+        | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG;
+
+    uint24 internal constant FEE = 3000;
+    int24 internal constant TICK_SPACING = 60;
+    uint24 internal constant BENCHMARK_HALF_WIDTH = 120;
+    uint256 internal constant START_TIME = 1_700_000_000;
+
+    HoldfastHook internal hook;
+    HoldfastVault internal vault;
+    MockPriceOracle internal oracle;
+    MockERC20Decimals internal token0;
+    MockERC20Decimals internal token1;
+    PoolKey internal curatedKey;
+
+    address internal guardian = makeAddr("guardian");
+    address internal curator = makeAddr("curator");
+
+    /// @dev Default parameters: PARAMETERS.md §2 demo defaults.
+    function _defaultParams(
+        uint8 quoteDecimals
+    ) internal pure returns (Params memory p) {
+        p = Params({
+            periodLength: 3600,
+            performanceFeeBps: 2000,
+            seniorTargetBps: 500,
+            minJuniorBps: 2000,
+            benchmarkBps: 10,
+            minBondBps: 200,
+            bondUnlockPeriods: 2,
+            bondCoverCapBps: 10_000,
+            maxOracleAge: 3600,
+            maxOracleOutage: 86_400,
+            maxOracleDeviationBps: 50,
+            maxSwapBps: 5000,
+            maxSwapSlippageBps: 30,
+            rebalanceCooldown: 900,
+            minRangeWidthTicks: 120,
+            maxRangeWidthTicks: 4000,
+            paramDelay: 0,
+            maxTvlQuote: 1_000_000 * 10 ** quoteDecimals
+        });
+    }
+
+    function _defaultPolicy() internal pure returns (CuratorPolicy memory) {
+        return CuratorPolicy({
+            minWidthTicks: 120,
+            maxWidthTicks: 4000,
+            keeperHalfWidthTicks: 600,
+            keeperDelaySeconds: 3600,
+            requireInRange: false
+        });
+    }
+
+    /// @dev Stage 0: PoolManager and routers, and two tokens sorted so `token0 < token1`, with the requested decimals.
+    function _deployManagerAndTokens(
+        uint8 decimals0,
+        uint8 decimals1
+    ) internal {
+        vm.warp(START_TIME);
+        deployFreshManagerAndRouters();
+        MockERC20Decimals a = new MockERC20Decimals("Token A", "TKA", decimals0);
+        MockERC20Decimals b = new MockERC20Decimals("Token B", "TKB", decimals1);
+        // v4 sorts by address and the decimals follow the token, so redeploy token0 until it sorts below token1.
+        while (address(a) >= address(b)) {
+            a = new MockERC20Decimals("Token A", "TKA", decimals0);
+        }
+        token0 = a;
+        token1 = b;
+    }
+
+    /// @dev The default vault configuration for the current tokens, hook and oracle.
+    function _baseConfig() internal view returns (VaultConfig memory) {
+        return VaultConfig({
+            poolManager: address(manager),
+            hook: address(hook),
+            token0: address(token0),
+            token1: address(token1),
+            fee: FEE,
+            tickSpacing: TICK_SPACING,
+            benchmarkHalfWidthTicks: BENCHMARK_HALF_WIDTH,
+            oracle: address(oracle),
+            owner: address(this),
+            guardian: guardian,
+            curator: curator,
+            minRequestQuote: 10 ** token1.decimals(),
+            minBenchmarkLiquidity: 1
+        });
+    }
+
+    /// @dev Stage 1: mined hook, oracle at `startTick`, vault, `bindVault`, balances and approvals. Tokens must exist.
+    function _wire(
+        int24 startTick,
+        Params memory params_,
+        CuratorPolicy memory policy_,
+        uint128 minBenchmarkLiquidity_
+    ) internal {
+        hook = _deployHook(address(this));
+        oracle = new MockPriceOracle(address(this), TickMath.getSqrtPriceAtTick(startTick));
+
+        VaultConfig memory cfg = _baseConfig();
+        cfg.minBenchmarkLiquidity = minBenchmarkLiquidity_;
+        vault = new HoldfastVault(cfg, params_, policy_);
+        hook.bindVault(address(vault));
+
+        curatedKey = vault.poolKey();
+
+        MockERC20Decimals[2] memory tokens = [token0, token1];
+        for (uint256 i; i < 2; ++i) {
+            tokens[i].mint(address(this), type(uint128).max);
+            tokens[i].approve(address(vault), type(uint256).max);
+            tokens[i].approve(address(swapRouter), type(uint256).max);
+            tokens[i].approve(address(modifyLiquidityRouter), type(uint256).max);
+            tokens[i].approve(address(donateRouter), type(uint256).max);
+        }
+    }
+
+    /// @dev Stages 0 and 1 with default parameters.
+    function _deployProtocol(
+        uint8 decimals0,
+        uint8 decimals1,
+        int24 startTick
+    ) internal {
+        _deployManagerAndTokens(decimals0, decimals1);
+        _wire(startTick, _defaultParams(decimals1), _defaultPolicy(), 1);
+    }
+
+    /// @dev Mines a salt for `HoldfastHook(manager, initializer_)` and deploys it from this contract.
+    function _deployHook(
+        address initializer_
+    ) internal returns (HoldfastHook deployed) {
+        (address hookAddress, bytes32 salt) = HookMiner.find(
+            address(this), HOOK_FLAGS, type(HoldfastHook).creationCode, abi.encode(address(manager), initializer_)
+        );
+        deployed = new HoldfastHook{salt: salt}(manager, initializer_);
+        assertEq(address(deployed), hookAddress, "mined hook address");
+    }
+
+    /// @dev Stage 2: `vault.initialize` at `startTick`.
+    function _initializePool(
+        int24 startTick
+    ) internal {
+        vault.initialize(TickMath.getSqrtPriceAtTick(startTick));
+    }
+
+    /// @dev Stage 3: seed with `amount0` / `amount1`.
+    function _seed(
+        uint256 amount0,
+        uint256 amount1
+    ) internal returns (uint256 shares) {
+        shares = vault.seed(amount0, amount1);
+    }
+
+    /// @dev All stages with 18-decimal tokens at price 1.0 and a 1000 + 1000 seed.
+    function _setUpSeededParity() internal {
+        _deployProtocol(18, 18, 0);
+        _initializePool(0);
+        _seed(1000e18, 1000e18);
+    }
+
+    /// @dev I-01 for one currency: the vault's 6909 balance equals the sum of its ledger buckets.
+    function _assertLedgerReconciles() internal view {
+        assertEq(
+            manager.balanceOf(address(vault), currency0Id()),
+            vault.accountedBalance(Currency.wrap(address(token0))),
+            "I-01 token0"
+        );
+        assertEq(
+            manager.balanceOf(address(vault), currency1Id()),
+            vault.accountedBalance(Currency.wrap(address(token1))),
+            "I-01 token1"
+        );
+    }
+
+    /// @dev Every unlock must end with no unsettled deltas. Within a single test transaction transient storage
+    ///      persists, so this is a real check on the state the last unlock left behind.
+    function _assertNoUnsettledDeltas() internal view {
+        assertEq(TransientStateLibrary.getNonzeroDeltaCount(manager), 0, "nonzero delta count");
+        assertEq(
+            TransientStateLibrary.currencyDelta(manager, address(vault), Currency.wrap(address(token0))),
+            0,
+            "vault delta0"
+        );
+        assertEq(
+            TransientStateLibrary.currencyDelta(manager, address(vault), Currency.wrap(address(token1))),
+            0,
+            "vault delta1"
+        );
+    }
+
+    function currency0Id() internal view returns (uint256) {
+        return uint256(uint160(address(token0)));
+    }
+
+    function currency1Id() internal view returns (uint256) {
+        return uint256(uint160(address(token1)));
+    }
+}

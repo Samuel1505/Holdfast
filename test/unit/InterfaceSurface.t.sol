@@ -190,4 +190,18 @@ contract InterfaceSurfaceTest is Test {
         assertEq(IHoldfastVault.NotPoolManager.selector, bytes4(keccak256("NotPoolManager()")));
         assertEq(IHoldfastVault.UnknownAction.selector, bytes4(keccak256("UnknownAction()")));
     }
+
+    // ─── Added in M2 ─────────────────────────────────────────────────────────────────────────────
+
+    function test_vault_m2Additions_matchSpec() public pure {
+        assertEq(IHoldfastVault.accountedBalance.selector, bytes4(keccak256("accountedBalance(address)")));
+        assertEq(IHoldfastVault.TokensNotSorted.selector, bytes4(keccak256("TokensNotSorted(address,address)")));
+        assertEq(IHoldfastVault.InvalidFee.selector, bytes4(keccak256("InvalidFee(uint24)")));
+        assertEq(IHoldfastVault.InvalidTickSpacing.selector, bytes4(keccak256("InvalidTickSpacing(int24)")));
+        assertEq(
+            IHoldfastVault.InvalidBenchmarkHalfWidth.selector,
+            bytes4(keccak256("InvalidBenchmarkHalfWidth(uint24,int24)"))
+        );
+    }
 }
+

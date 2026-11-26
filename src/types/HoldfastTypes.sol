@@ -261,3 +261,70 @@ struct CuratorInfo {
     // quote units of unvested escrow (E)
     uint256 escrowQuote;
 }
+
+/// @notice A pair of raw token amounts packed in one storage slot (ADR-023: `uint128` is the PoolManager's own
+///         ceiling, and the vault narrows with `SafeCast`).
+struct PairAmounts {
+    // raw token0 units
+    uint128 amount0;
+    // raw token1 units
+    uint128 amount1;
+}
+
+/// @notice Constructor arguments of `HoldfastVault` that identify the pool and the roles (DEPLOYMENT.md §3).
+struct VaultConfig {
+    address poolManager;
+    // the mined, bound-later `HoldfastHook`
+    address hook;
+    // `token0 < token1`; token1 is the quote currency (ADR-013)
+    address token0;
+    address token1;
+    // static LP fee in hundredths of a bip
+    uint24 fee;
+    // ticks
+    int24 tickSpacing;
+    // ticks; a non-zero multiple of `tickSpacing`; immutable benchmark definition
+    uint24 benchmarkHalfWidthTicks;
+    address oracle;
+    address owner;
+    address guardian;
+    address curator;
+    // quote units; `1 x 10^dec1` by default (PARAMETERS.md §1)
+    uint256 minRequestQuote;
+    // v4 liquidity units; non-zero
+    uint128 minBenchmarkLiquidity;
+}
+
+/// @notice The claim ledger as of the last settlement (SPEC.md §9, ARCHITECTURE.md §3). All quote units.
+struct LedgerState {
+    // S
+    uint256 stableQuote;
+    // J
+    uint256 activeQuote;
+    // E (unvested escrow)
+    uint256 escrowQuote;
+    // V0
+    uint256 v0Quote;
+    // B0
+    uint256 b0Quote;
+}
+
+/// @notice The ERC-6909 bucket ledger (ARCHITECTURE.md §3). Every bucket is a `(token0, token1)` pair of raw units;
+///         the vault's 6909 balance of each currency equals the sum of that currency's buckets (I-01).
+struct LedgerBuckets {
+    // idle balances of the strategy side (part of `V`)
+    PairAmounts strategyIdle;
+    // idle balances of the benchmark side (part of `B`)
+    PairAmounts benchmarkIdle;
+    // pending deposits of the open epoch, indexed by `Tranche`
+    PairAmounts[2] pendingDeposit;
+    // claimable by withdrawers of settled epochs
+    PairAmounts withdrawalPayout;
+    // vested curator fees, claimable in kind
+    PairAmounts curatorPayable;
+    // unfilled StableLP deposits, claimable
+    PairAmounts refund;
+    // curator bond, raw token1 units
+    uint256 bond1;
+}
+

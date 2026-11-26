@@ -121,8 +121,8 @@ interface IHoldfastHook {
     ) external;
 
     /// @notice Sets the running period and clears the boundary-fired flag (SPEC.md §4.7, §8.9, ADR-017).
-    /// @dev Called at seed (period 0) and at every settlement. `newPeriodEnd` must be greater than the current
-    ///      end, and `newPeriodIndex` must be strictly greater than the current index except at the first call.
+    /// @dev Called at seed (period 0) and at every settlement. `newPeriodEnd` must be in the future and
+    ///      greater than the current end, and `newPeriodIndex` must be strictly greater than the current index except at the first call.
     /// @custom:access Vault only
     /// @custom:emits PeriodSet
     /// @param newPeriodIndex Index of the period that is now running.
