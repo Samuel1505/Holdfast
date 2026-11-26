@@ -11,6 +11,7 @@ import {
     CuratorPolicy,
     ParamId,
     Params,
+    FrozenQuantities,
     PeriodRecord,
     PeriodState,
     RebalanceParams,
@@ -915,6 +916,10 @@ interface IHoldfastVault {
 
     /// @notice The parameters in force.
     function params() external view returns (Params memory);
+
+    /// @notice The quantities frozen at the latest period boundary. Valid for the running period only while
+    ///         `periodIndex` equals the running period's index (ADR-023); the slots are never zeroed.
+    function frozenQuantities() external view returns (FrozenQuantities memory);
 
     /// @notice The immutable record of a settled period.
     /// @param periodIndex Index of a settled period.

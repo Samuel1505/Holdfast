@@ -13,6 +13,7 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {IHoldfastHook} from "./interfaces/IHoldfastHook.sol";
+import {IHoldfastVault} from "./interfaces/IHoldfastVault.sol";
 import {RangeLib} from "./libraries/RangeLib.sol";
 import {RangeTracking} from "./types/HoldfastTypes.sol";
 
@@ -23,7 +24,8 @@ import {RangeTracking} from "./types/HoldfastTypes.sol";
 ///      hook holds only what its O(1) callbacks need. Permissions are exactly beforeInitialize,
 ///      beforeAddLiquidity, beforeSwap, afterSwap, beforeDonate; the address must be mined to match
 ///      (`Hooks.validateHookPermissions` in the `BaseHook` constructor). `beforeSwap` currently only returns the
-///      zero delta; the period-boundary trigger (SPEC.md §4.5, ADR-023) is added in M3.
+///      period-boundary trigger (SPEC.md §4.5, ADR-006, ADR-023) fires `vault.onBoundary()` on the first swap at or
+///      after `periodEnd`, under a gas cap and a gas guard.
 contract HoldfastHook is BaseHook, IHoldfastHook {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -32,10 +34,14 @@ contract HoldfastHook is BaseHook, IHoldfastHook {
     address public immutable initializer;
 
     /// @inheritdoc IHoldfastHook
-    uint256 public constant BOUNDARY_GAS_LIMIT = 250_000;
+    uint256 public constant BOUNDARY_GAS_LIMIT = 450_000;
 
     /// @inheritdoc IHoldfastHook
-    uint256 public constant BOUNDARY_GAS_RESERVE = 50_000;
+    uint256 public constant BOUNDARY_GAS_RESERVE = 100_000;
+
+    /// @dev Gas that must be available when the boundary is due: the forwarded limit grossed up for the 63/64 rule
+    ///      (rounded up) plus the reserve for the rest of the swap.
+    uint256 private constant _GAS_REQUIRED = (BOUNDARY_GAS_LIMIT * 64 + 62) / 63 + BOUNDARY_GAS_RESERVE;
 
     /// @inheritdoc IHoldfastHook
     address public vault;
@@ -192,13 +198,32 @@ contract HoldfastHook is BaseHook, IHoldfastHook {
         revert DonationsDisabled();
     }
 
-    /// @dev SPEC.md §4.5. M2: returns the zero delta and never reverts; the boundary trigger arrives in M3.
+    /// @dev SPEC.md §4.5, ADR-006, ADR-017, ADR-023. On the first swap at or after `periodEnd` the hook asks the vault to
+    ///      freeze the period. The one revert on the swap path is `InsufficientGasForBoundary`, which depends only on the
+    ///      gas the swapper supplied (T-20): the check guarantees the vault really receives `BOUNDARY_GAS_LIMIT` after
+    ///      EIP-150's 63/64 rule, so a swapper cannot starve the freeze after the fired flag is set. Everything else about
+    ///      the callback is non-reverting (T-12): the flag is set before the call, the call is capped, and a failure is
+    ///      only logged.
     function _beforeSwap(
         address,
         PoolKey calldata,
         SwapParams calldata,
         bytes calldata
-    ) internal pure override returns (bytes4, BeforeSwapDelta, uint24) {
+    ) internal override returns (bytes4, BeforeSwapDelta, uint24) {
+        uint64 end = periodEnd;
+        // Periods are wall-clock intervals (CONVENTIONS.md); a miner's few seconds of skew only moves the freeze.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (end != 0 && !boundaryFired && block.timestamp >= end) {
+            if (gasleft() < _GAS_REQUIRED) revert InsufficientGasForBoundary();
+            boundaryFired = true;
+            // The vault is trusted code bound once; the revert data is bounded by the gas cap.
+            try IHoldfastVault(vault).onBoundary{gas: BOUNDARY_GAS_LIMIT}() {}
+            catch (bytes memory reason) {
+                // The vault is trusted and the flag is already set, so a re-entrant call cannot repeat this log.
+                // forge-lint: disable-next-line(reentrancy-events)
+                emit BoundaryCallbackFailed(periodIndex, reason);
+            }
+        }
         return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
     }
 

@@ -203,5 +203,12 @@ contract InterfaceSurfaceTest is Test {
             bytes4(keccak256("InvalidBenchmarkHalfWidth(uint24,int24)"))
         );
     }
+
+    // ─── Added in M3 ─────────────────────────────────────────────────────────────────────────────
+
+    function test_vault_m3Additions_matchSpec() public pure {
+        assertEq(IHoldfastVault.periodRecord.selector, bytes4(keccak256("periodRecord(uint64)")));
+        assertEq(IHoldfastVault.frozenQuantities.selector, bytes4(keccak256("frozenQuantities()")));
+    }
 }
 

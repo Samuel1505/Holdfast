@@ -12,6 +12,10 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
 import {PoolId} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
+import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {PoolSwapTest} from "v4-core/src/test/PoolSwapTest.sol";
 import {IHoldfastHook} from "src/interfaces/IHoldfastHook.sol";
 import {IHoldfastVault} from "src/interfaces/IHoldfastVault.sol";
 import {HoldfastHook} from "src/HoldfastHook.sol";
@@ -25,6 +29,7 @@ import {MockERC20Decimals} from "./MockERC20Decimals.sol";
 ///         (DEPLOYMENT.md §4). The test contract is the hook initializer, the vault owner, and the seed provider.
 abstract contract HoldfastFixture is Deployers {
     using StateLibrary for IPoolManager;
+    using PoolIdLibrary for PoolKey;
 
     /// @dev Flags the hook address must carry (SPEC.md §3.1).
     uint160 internal constant HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG
@@ -215,6 +220,39 @@ abstract contract HoldfastFixture is Deployers {
             0,
             "vault delta1"
         );
+    }
+
+    // ─── Time, price and swap helpers ───────────────────────────────────────────────────────────
+
+    /// @dev Exact-input swap of `amount` with no price limit short of the extremes.
+    function _swapExactIn(
+        bool zeroForOne,
+        uint256 amount
+    ) internal returns (BalanceDelta) {
+        return swapRouter.swap(
+            curatedKey,
+            SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -int256(amount),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+            ""
+        );
+    }
+
+    function _spot() internal view returns (uint160 sqrtPriceX96) {
+        (sqrtPriceX96,,,) = manager.getSlot0(curatedKey.toId());
+    }
+
+    /// @dev Points the mock oracle at the pool's current price, stamped now.
+    function _syncOracleToSpot() internal {
+        oracle.setPrice(_spot());
+    }
+
+    /// @dev Moves time to exactly the running period's end (the first instant the boundary is due).
+    function _warpToPeriodEnd() internal {
+        vm.warp(vault.periodEnd());
     }
 
     function currency0Id() internal view returns (uint256) {

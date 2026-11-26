@@ -102,8 +102,8 @@ contract HoldfastHookTest is HoldfastFixture {
 
     function test_constants() public {
         _deployProtocol(18, 18, 0);
-        assertEq(hook.BOUNDARY_GAS_LIMIT(), 250_000);
-        assertEq(hook.BOUNDARY_GAS_RESERVE(), 50_000);
+        assertEq(hook.BOUNDARY_GAS_LIMIT(), 450_000);
+        assertEq(hook.BOUNDARY_GAS_RESERVE(), 100_000);
         assertEq(hook.initializer(), address(this));
         assertEq(address(hook.poolManager()), address(manager));
     }
