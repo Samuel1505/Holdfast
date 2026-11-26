@@ -53,8 +53,10 @@
       redeploy, V0/B0, open next period, `PeriodRecord`.
 - [ ] `MockPriceOracle` and `IPriceOracle`.
 - [ ] `FrozenQuantities` storage never zeroed, seeded non-zero, validity by period index (ADR-023); `onBoundary`
-      < 60k gas in steady state; `BOUNDARY_GAS_LIMIT` / `BOUNDARY_GAS_RESERVE` sized from the snapshot with 2×
-      headroom; test `onBoundary gas < BOUNDARY_GAS_LIMIT / 2`.
+      ≤ 150k gas in steady state (ADR-027); freeze reads batched through one `extsload(bytes32[])` call with a
+      test that its slots and results equal `StateLibrary`'s; oracle read under `ORACLE_GAS_CAP` (30k, failure →
+      `frozenPrice = 0`); `BOUNDARY_GAS_LIMIT` = 2× measured gas and `BOUNDARY_GAS_RESERVE` sized from the
+      snapshot; test `onBoundary gas < BOUNDARY_GAS_LIMIT / 2`.
 - [ ] Hook gas guard `InsufficientGasForBoundary` (ADR-023); test `setPeriod` clears `boundaryFired` (ADR-017).
 - [ ] Tests: T-03, T-04, T-05, T-07, T-12, T-20; integration "MultiPeriodGap".
 

@@ -325,7 +325,7 @@ contract LibraryGasHarness {
     ) external pure returns (uint256 acc) {
         unchecked {
             for (uint256 i; i < n; ++i) {
-                acc += EpochMath.pps(c ^ i, su);
+                acc += EpochMath.pps(c ^ i, su, 1e6);
             }
         }
     }
@@ -338,7 +338,7 @@ contract LibraryGasHarness {
     ) external pure returns (uint256 acc) {
         unchecked {
             for (uint256 i; i < n; ++i) {
-                acc += EpochMath.sharesFor(v ^ i, c, su);
+                acc += EpochMath.sharesFor(v ^ i, c, su, 1e6);
             }
         }
     }
@@ -351,7 +351,7 @@ contract LibraryGasHarness {
     ) external pure returns (uint256 acc) {
         unchecked {
             for (uint256 i; i < n; ++i) {
-                acc += EpochMath.valueFor(sh ^ i, c, su);
+                acc += EpochMath.valueFor(sh ^ i, c, su, 1e6);
             }
         }
     }

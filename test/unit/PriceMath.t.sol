@@ -209,4 +209,70 @@ contract PriceMathTest is Test {
         // converting back can only lose to rounding, never gain
         assertLe(PriceMath.oracleQuote(token1, false, sqrtP), amount);
     }
+
+    // ─── deviationBps reports PRICE deviation, not sqrt deviation (ADR-025) ──────────────────────
+
+    /// @dev Reference: exact price deviation in bps, rounded down, from the squared roots (valid below 2^127).
+    function _exactPriceDeviationBpsFloor(
+        uint256 spot,
+        uint256 oracle
+    ) internal pure returns (uint256) {
+        (uint256 hi, uint256 lo) = spot >= oracle ? (spot, oracle) : (oracle, spot);
+        return FullMath.mulDiv(hi * hi - lo * lo, BpsMath.BPS, oracle * oracle);
+    }
+
+    function test_deviationBps_isPriceDeviation_notSqrtDeviation_atParity() public pure {
+        // Price +1.0% means the root rises by only ~0.4988%. A sqrt-deviation implementation would report ~50.
+        uint160 oracle = Q96;
+        uint160 spot = uint160(FullMath.mulDiv(Q96, 1_004_988, 1_000_000)); // sqrt(1.01) ~ 1.004988
+        uint256 dev = PriceMath.deviationBps(spot, oracle);
+        assertGe(dev, 99);
+        assertLe(dev, 101);
+    }
+
+    function test_deviationBps_isPriceDeviation_atLowExtremePrice() public pure {
+        uint160 oracle = TickMath.MIN_SQRT_PRICE * 1000; // price near 1e-12 of the minimum
+        uint160 spot = uint160(FullMath.mulDiv(oracle, 1_004_988, 1_000_000));
+        uint256 dev = PriceMath.deviationBps(spot, oracle);
+        // Integer roots this small lose precision, so compare to the exact figure computed from the same inputs.
+        uint256 exact = _exactPriceDeviationBpsFloor(spot, oracle);
+        assertGe(dev, exact);
+        assertLe(dev, exact + 1);
+        assertGe(dev, 99);
+        assertLe(dev, 101);
+    }
+
+    function test_deviationBps_isPriceDeviation_atHighExtremePrice() public pure {
+        uint160 oracle = uint160(2 ** 120); // price 2^48 token1 per token0 raw
+        uint160 spot = uint160(FullMath.mulDiv(oracle, 1_004_988, 1_000_000));
+        uint256 dev = PriceMath.deviationBps(spot, oracle);
+        assertGe(dev, 99);
+        assertLe(dev, 101);
+    }
+
+    function test_deviationBps_spotBelowOracle_isMeasuredOnOraclePrice() public pure {
+        // Price -1.0% against the oracle: root falls to sqrt(0.99).
+        uint160 oracle = Q96;
+        uint160 spot = uint160(FullMath.mulDiv(Q96, 994_987, 1_000_000)); // sqrt(0.99) ~ 0.994987
+        uint256 dev = PriceMath.deviationBps(spot, oracle);
+        assertGe(dev, 99);
+        assertLe(dev, 101);
+    }
+
+    /// @dev Fuzzed across the full practical range, including both extremes, against the exact price deviation.
+    function testFuzz_deviationBps_equalsExactPriceDeviation_acrossAllPrices(
+        uint160 spot,
+        uint160 oracle
+    ) public pure {
+        spot = uint160(bound(spot, TickMath.MIN_SQRT_PRICE, 2 ** 127 - 1));
+        oracle = uint160(bound(oracle, TickMath.MIN_SQRT_PRICE, 2 ** 127 - 1));
+        uint256 dev = PriceMath.deviationBps(spot, oracle);
+        if (spot > oracle && (uint256(spot) >> 64) >= uint256(oracle)) {
+            assertEq(dev, type(uint256).max); // saturation region: any bound rejects it
+            return;
+        }
+        uint256 exactFloor = _exactPriceDeviationBpsFloor(spot, oracle);
+        assertGe(dev, exactFloor); // never understated
+        assertLe(dev, exactFloor + 1); // at most 1 bps above exact
+    }
 }

@@ -123,7 +123,7 @@ non-core scope.
 we only import and do not copy core contracts.
 
 ## ADR-016 — M0 tooling, repository additions, and naming exceptions
-**Status:** Accepted (M0; pending human review)
+**Status:** Accepted (M1 review)
 **Context:** M0 needed decisions that `CLAUDE.md §5` and `CONVENTIONS.md` do not fully cover.
 **Decision:**
 1. **Layout additions.** `CLAUDE.md §5` forbids new top-level folders without an ADR. These are added:
@@ -289,7 +289,7 @@ gains T-20. M3 plans the T-20 test (a low-gas first swap reverts; it does not sk
    remappings use (non-recursive).
 
 ## ADR-025 — M1 library decisions that differ from the spec text
-**Status:** Accepted (M1; pending human review)
+**Status:** Accepted (M1 review)
 **Context:** Writing the libraries against the pinned sources surfaced points where the documents were wrong or
 silent. Each is recorded here and the documents were amended in the same change.
 **Decision:**
@@ -313,7 +313,42 @@ silent. Each is recorded here and the documents were amended in the same change.
 7. **Bond cap rounds up.** `skillCover` computes the per-period draw cap as `ceil(bond × cap / BPS)`, bounded by the
    bond (conservative for depositors).
 8. **`snapshots/`** is a new top-level folder (per-function library gas); committed.
+9. **Price, not root, deviation (M1 review).** `PriceMathTest` proves `deviationBps` reports the *price* deviation:
+   a +1% price move reports ~100 bps (not ~50 bps, the root deviation), at parity, near `MIN_SQRT_PRICE` and at
+   `2^120`; and a fuzz over the full practical range checks `exactFloor <= result <= exactFloor + 1`.
+10. **Clamped benchmark is narrower (M1 review).** Documented in `ACCOUNTING.md §3.3`.
 **Consequences:** `ACCOUNTING.md §3.1, §3.3, §10, §12` and `V4_INTEGRATION.md §1` amended.
+
+## ADR-026 — Share decimal offset depends on the quote token's decimals (amends ADR-022)
+**Status:** Accepted (M1 review)
+**Context:** ADR-022 fixed `SHARE_DECIMALS_OFFSET = 6`. With a 6-decimal quote token (USDC) one whole token
+(`1e6` raw) would mint `1e12` share-wei, a millionth of a share, so one share is worth about 1e6 quote tokens and
+dashboards read badly.
+**Decision:** `SHARE_DECIMALS_OFFSET = max(6, 18 - token1Decimals)`, computed once in the `HoldfastVault`
+constructor (`EpochMath.offsetFor`) and stored `immutable` together with `virtualShares = 10 ** offset`.
+`EpochMath.pps`, `sharesFor` and `valueFor` take `virtualShares` as an explicit last argument; the library holds no
+offset constant any more (only `SHARE_DECIMALS = 18` and `MIN_SHARE_DECIMALS_OFFSET = 6`). For 6 decimals the offset
+is 12 and one whole token mints one whole share at launch; for 18 decimals it is the floor 6. The inflation-attack
+bound of ADR-022 holds for every offset (the floor is 6). `offsetFor` reverts above 18 decimals; the vault
+constructor therefore rejects such a token1.
+**Consequences:** `ACCOUNTING.md §8.1` and `SECURITY.md` (T-09) amended; `EpochMathTest` covers 6- and 18-decimal
+quote tokens.
+
+## ADR-027 — `onBoundary` gas target, batched reads, and an oracle gas cap (resolves Q-10; amends ADR-023)
+**Status:** Accepted (M1 review)
+**Context:** ADR-023's 60k target is unreachable (Q-10): one cold position read alone is about 35k.
+**Decision:**
+1. **Target.** `onBoundary` ≤ 150,000 gas in steady state.
+2. **Batched reads.** The freeze reads the pool state through one `IExtsload.extsload(bytes32[] slots)` call
+   (slot0, the two positions' liquidity and fee-growth-inside inputs, and the tick and fee-growth-global slots they
+   need), not through per-field `StateLibrary` calls. Slot derivation is done by a library that mirrors
+   `StateLibrary`; a test asserts its slots and decoded results equal `StateLibrary`'s for the same pool state.
+3. **Oracle cap.** The oracle read inside `onBoundary` runs under its own gas cap, `ORACLE_GAS_CAP`, initially
+   30,000 gas, as a `try` with `{gas: ORACLE_GAS_CAP}`. Failure of any kind (revert, out of gas, stale, malformed)
+   sets `frozenPrice = 0` and the freeze proceeds.
+4. **Limit.** `BOUNDARY_GAS_LIMIT = 2 ×` the measured steady-state `onBoundary` gas, set in M3. The T-20
+   `gasleft()` precheck formula is unchanged. The M3 test `onBoundary gas < BOUNDARY_GAS_LIMIT / 2` still holds.
+**Consequences:** `ROADMAP.md M3`, `SPEC.md §5.1`, `PARAMETERS.md` and `SECURITY.md T-20` amended. Q-10 closed.
 
 ---
 
@@ -326,6 +361,5 @@ silent. Each is recorded here and the documents were amended in the same change.
 | Q-3 | Should bond accept token0 as well? | token1 only |
 | Q-4 | Per-period bond cover cap default | uncapped (`bondCoverCapBps = 10000`) |
 
-| Q-10 | ADR-023 targets `onBoundary` < 60k gas, but M1 measured a single cold `PositionValuation.freezePosition` at about 35k (`snapshots/PositionValuation.json`, includes ~0.7k call overhead), and `onBoundary` reads two positions, writes 8 slots (about 40k warm), and calls the oracle. A realistic total is well above 60k. | Keep ADR-023's mechanism unchanged. In M3 measure the real `onBoundary`, then either relax the target (e.g. < 150k with `BOUNDARY_GAS_LIMIT` ≈ 300k so the `limit / 2` test still holds) or cut reads (share the slot0/tick reads between the two positions). Decide with the M3 snapshot in hand. |
 
-Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.
+Q-10 was resolved by ADR-027. Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.

@@ -82,6 +82,16 @@ derived from the oracle price `P`; the **liquidity actually added** must be comp
 stay in `benchmarkIdle`. Adding liquidity is only allowed when `deviationBps(spot, P) ≤ maxOracleDeviationBps`
 (otherwise an attacker could push spot, let us add at a bad ratio, and swap back against us — `SECURITY.md T-07`).
 
+**Clamped benchmark at extreme prices.** When `centre ± benchmarkHalfWidthTicks` crosses a usable-tick bound the
+range is clamped, so near `MIN_TICK`/`MAX_TICK` it is *narrower* than `benchmarkHalfWidthTicks` (at the very edge
+it is one-sided). Grading stays valid because the grade never assumes a nominal width: it compares
+`V1 / V0` against `B1 / B0`, the realised value ratio of the benchmark position that actually exists in the pool.
+The clamped range is still (a) derived only from the oracle price and an immutable width, never chosen by the
+curator, (b) a real, untouched position earning real fees from the same swaps, and (c) fixed for the whole
+period. The only effect is a benchmark that is more concentrated (higher fee and impermanent-loss exposure) than
+nominal, which makes the comparison harsher or kinder to the curator by the same measure it applies to any
+passive position of that range. Such prices are outside the product's operating envelope (ADR-025).
+
 ### 3.4 Frozen quantities
 ```solidity
 struct FrozenPosition { int24 lower; int24 upper; uint128 liquidity; uint128 fees0; uint128 fees1; }
@@ -202,10 +212,11 @@ Width: `newUpper − newLower ∈ [policy.minWidthTicks, policy.maxWidthTicks]`,
 
 ### 8.1 Share price (virtual offset, ADR-022)
 ```
-SHARE_DECIMALS_OFFSET = 6;   VIRTUAL_SHARES = 10^6
-valueFor(shares, claim, supply)  = mulDiv(shares, claim + 1, supply + VIRTUAL_SHARES)    (round DOWN)
-sharesFor(value,  claim, supply) = mulDiv(value,  supply + VIRTUAL_SHARES, claim + 1)    (round DOWN)
-pps(claim, supply)               = mulDiv(claim + 1, PPS_SCALE, supply + VIRTUAL_SHARES) (round DOWN, display only)
+SHARE_DECIMALS_OFFSET = max(6, 18 - token1Decimals)   (immutable in the vault, ADR-026)
+virtualShares         = 10^SHARE_DECIMALS_OFFSET      (passed to every EpochMath call)
+valueFor(shares, claim, supply)  = mulDiv(shares, claim + 1, supply + virtualShares)    (round DOWN)
+sharesFor(value,  claim, supply) = mulDiv(value,  supply + virtualShares, claim + 1)    (round DOWN)
+pps(claim, supply)               = mulDiv(claim + 1, PPS_SCALE, supply + virtualShares) (round DOWN, display only)
 ```
 `claim` and `supply` are the tranche's post-waterfall, post-outflow values. `pps` is quote units per share-wei,
 scaled by `PPS_SCALE`; it can floor to 0 for a huge wiped supply, so mint and payout use `valueFor`/`sharesFor`

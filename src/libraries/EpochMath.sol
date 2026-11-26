@@ -12,11 +12,15 @@ import {BpsMath} from "./BpsMath.sol";
 ///      domain: none reverts for `claim == 0` or `supply == 0`, so a wiped or empty tranche can never brick
 ///      settlement (CLAUDE.md rule 3).
 library EpochMath {
-    /// @notice Decimal offset of the virtual shares (ADR-022).
-    uint8 internal constant SHARE_DECIMALS_OFFSET = 6;
+    /// @notice Decimals of every tranche share token.
+    uint8 internal constant SHARE_DECIMALS = 18;
 
-    /// @notice Virtual share-wei added to `supply` in every price: `10 ** SHARE_DECIMALS_OFFSET`.
-    uint256 internal constant VIRTUAL_SHARES = 1e6;
+    /// @notice Floor of the virtual-share decimal offset (ADR-022, ADR-026).
+    uint8 internal constant MIN_SHARE_DECIMALS_OFFSET = 6;
+
+    /// @notice The quote token has more than `SHARE_DECIMALS` decimals, which no supported token has.
+    /// @param quoteDecimals The offending decimals.
+    error QuoteDecimalsTooLarge(uint8 quoteDecimals);
 
     /// @notice Scale of `pps`: quote units per share-wei, times `1e18`.
     uint256 internal constant PPS_SCALE = 1e18;
@@ -32,49 +36,77 @@ library EpochMath {
     /// @param fraction The offending value.
     error FractionAboveBase(uint256 fraction);
 
-    /// @notice Price per share-wei, `(claim + 1) * 1e18 / (supply + VIRTUAL_SHARES)`. For display only.
+    /// @notice The decimal offset for a quote token: `max(MIN_SHARE_DECIMALS_OFFSET, 18 - quoteDecimals)` (ADR-026).
+    /// @dev Chosen once, in the vault constructor. For a 6-decimal quote token the offset is 12, so one whole
+    ///      quote token mints one whole share at launch. Reverts `QuoteDecimalsTooLarge` above 18 decimals.
+    /// @param quoteDecimals Decimals of token1.
+    /// @return offset The offset, in decimals.
+    function offsetFor(
+        uint8 quoteDecimals
+    ) internal pure returns (uint8 offset) {
+        if (quoteDecimals > SHARE_DECIMALS) revert QuoteDecimalsTooLarge(quoteDecimals);
+        offset = SHARE_DECIMALS - quoteDecimals;
+        if (offset < MIN_SHARE_DECIMALS_OFFSET) offset = MIN_SHARE_DECIMALS_OFFSET;
+    }
+
+    /// @notice Virtual share-wei for an offset: `10 ** offset`.
+    /// @param offset Decimal offset from `offsetFor`.
+    /// @return virtualShares The virtual share-wei added to every supply.
+    function virtualSharesFor(
+        uint8 offset
+    ) internal pure returns (uint256 virtualShares) {
+        virtualShares = 10 ** uint256(offset);
+    }
+
+    /// @notice Price per share-wei, `(claim + 1) * 1e18 / (supply + virtualShares)`. For display only.
     /// @dev Rounds DOWN. Can floor to 0 for a very large wiped supply, so minting and payouts use
     ///      `sharesFor` / `valueFor`, never this value (ADR-022).
     /// @param claimQuote Tranche claim, quote units.
     /// @param supplyShares Outstanding shares, share-wei.
+    /// @param virtualShares Virtual share-wei (`virtualSharesFor(offset)`).
     /// @return ppsE18 Quote units per share-wei, scaled by `PPS_SCALE`.
     function pps(
         uint256 claimQuote,
-        uint256 supplyShares
+        uint256 supplyShares,
+        uint256 virtualShares
     ) internal pure returns (uint256 ppsE18) {
         // Rounds down: a displayed price is never overstated.
-        ppsE18 = FullMath.mulDiv(claimQuote + 1, PPS_SCALE, supplyShares + VIRTUAL_SHARES);
+        ppsE18 = FullMath.mulDiv(claimQuote + 1, PPS_SCALE, supplyShares + virtualShares);
     }
 
-    /// @notice Shares minted for `valueQuote` of deposits: `value * (supply + V) / (claim + 1)`.
+    /// @notice Shares minted for `valueQuote` of deposits: `value * (supply + virtualShares) / (claim + 1)`.
     /// @dev ACCOUNTING.md §8.1. Rounds DOWN: depositors are never over-minted.
     /// @param valueQuote Deposit value, quote units.
     /// @param claimQuote Tranche claim before the deposit, quote units.
     /// @param supplyShares Shares outstanding before the deposit, share-wei.
+    /// @param virtualShares Virtual share-wei (`virtualSharesFor(offset)`).
     /// @return shares Shares to mint, share-wei.
     function sharesFor(
         uint256 valueQuote,
         uint256 claimQuote,
-        uint256 supplyShares
+        uint256 supplyShares,
+        uint256 virtualShares
     ) internal pure returns (uint256 shares) {
         // Rounds down: never over-mint.
-        shares = FullMath.mulDiv(valueQuote, supplyShares + VIRTUAL_SHARES, claimQuote + 1);
+        shares = FullMath.mulDiv(valueQuote, supplyShares + virtualShares, claimQuote + 1);
     }
 
-    /// @notice Value of `shares`: `shares * (claim + 1) / (supply + V)`.
+    /// @notice Value of `shares`: `shares * (claim + 1) / (supply + virtualShares)`.
     /// @dev ACCOUNTING.md §8.1, §8.3. Rounds DOWN: withdrawers are never overpaid. Over all outstanding shares
     ///      the result is `<= claim` (I-10).
     /// @param shares Shares to value, share-wei.
     /// @param claimQuote Tranche claim, quote units.
     /// @param supplyShares Shares outstanding, share-wei.
+    /// @param virtualShares Virtual share-wei (`virtualSharesFor(offset)`).
     /// @return valueQuote Value in quote units.
     function valueFor(
         uint256 shares,
         uint256 claimQuote,
-        uint256 supplyShares
+        uint256 supplyShares,
+        uint256 virtualShares
     ) internal pure returns (uint256 valueQuote) {
         // Rounds down: never overpay.
-        valueQuote = FullMath.mulDiv(shares, claimQuote + 1, supplyShares + VIRTUAL_SHARES);
+        valueQuote = FullMath.mulDiv(shares, claimQuote + 1, supplyShares + virtualShares);
     }
 
     /// @notice How much of a StableLP deposit fits under the minimum-junior ratio, and the fill ratio.

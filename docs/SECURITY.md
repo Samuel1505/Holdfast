@@ -87,7 +87,7 @@ the oracle's at that time — bounded by oracle update cadence. (ADR-006)
 ### T-09 Share price inflation / first-depositor attack
 *Attack:* manipulate `pps` while supply is tiny.
 *Mitigation:* shares minted only at settlement from oracle-valued deposits; ERC-4626-style virtual offset
-(`VIRTUAL_SHARES = 10^6`, ADR-022) multiplies the cost of any inflation attack by 10^6 and keeps pricing defined
+(`virtualShares = 10^max(6, 18 - token1Decimals)`, ADR-022, ADR-026) multiplies the cost of any inflation attack by 10^6 and keeps pricing defined
 for an empty or wiped tranche; deployer seeds ActiveLP with a
 minimum (`DEPLOYMENT.md §5`); donations impossible (T-02); direct 6909 transfers to the vault do not
 change the ledger (ledger reconciles buckets, not raw balances — excess is ignored and sweepable to

@@ -104,6 +104,10 @@ puts positions in the **vault**, so every add triggers `beforeAddLiquidity(sende
 - Read-only valuation (used in `onBoundary`, inside a trader's swap): `StateLibrary.getFeeGrowthInside`
   and `StateLibrary.getPositionInfo(pm, poolId, owner, lower, upper, salt)`. These use `extsload` and are
   safe to call during another account's unlock.
+- **Batched form (ADR-027).** `onBoundary` reads every slot it needs (slot0, both positions' liquidity and
+  fee-growth-inside inputs, the boundary ticks' outside growth, global growth) in one
+  `IExtsload.extsload(bytes32[] slots)` call. A library derives the slots exactly as `StateLibrary` does, and a
+  test asserts equality of slots and decoded values against `StateLibrary` for the same pool state.
 
 ---
 

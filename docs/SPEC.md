@@ -113,7 +113,7 @@ Sets `poolId = key.toId()`.
 - MUST NOT revert for any reason originating in the vault or oracle; the gas check above is the sole exception.
 - Returns `(selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0)`.
 
-`BOUNDARY_GAS_LIMIT` is a constant sized from gas snapshots with 2× headroom (initial 250,000), so a misbehaving
+`BOUNDARY_GAS_LIMIT` is a constant set to 2× the measured `onBoundary` gas (initial 250,000; ADR-027 targets ≤ 150k measured, the oracle read being capped at `ORACLE_GAS_CAP`), so a misbehaving
 vault cannot grief swappers with unbounded gas. `BOUNDARY_GAS_RESERVE` (initial 50,000) covers the rest of the
 swap. Both are re-sized in M3 (ADR-023).
 

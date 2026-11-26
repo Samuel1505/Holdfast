@@ -101,7 +101,7 @@ contract AccountingExamplesTest is Test {
         assertEq(fillS, 0);
         assertEq(fillRatio, 0);
         // ActiveLP can be recapitalised: a wiped J (claim 0) still prices shares (ADR-022).
-        assertGt(EpochMath.sharesFor(100 * U, j1, 100 * U), 0);
+        assertGt(EpochMath.sharesFor(100 * U, j1, 100 * U, 1e6), 0);
     }
 
     function test_example5_minJuniorRatioOnDeposits() public pure {
