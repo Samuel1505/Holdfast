@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {Test} from "forge-std/Test.sol";
 
 import {IHoldfastHook} from "src/interfaces/IHoldfastHook.sol";
+import {IHoldfastLens} from "src/interfaces/IHoldfastLens.sol";
 import {IHoldfastVault} from "src/interfaces/IHoldfastVault.sol";
 import {IPriceOracle} from "src/interfaces/IPriceOracle.sol";
 import {ITrancheToken} from "src/interfaces/ITrancheToken.sol";
@@ -194,7 +195,7 @@ contract InterfaceSurfaceTest is Test {
     // ─── Added in M2 ─────────────────────────────────────────────────────────────────────────────
 
     function test_vault_m2Additions_matchSpec() public pure {
-        assertEq(IHoldfastVault.accountedBalance.selector, bytes4(keccak256("accountedBalance(address)")));
+        assertEq(IHoldfastLens.accountedBalance.selector, bytes4(keccak256("accountedBalance(address)")));
         assertEq(IHoldfastVault.TokensNotSorted.selector, bytes4(keccak256("TokensNotSorted(address,address)")));
         assertEq(IHoldfastVault.InvalidFee.selector, bytes4(keccak256("InvalidFee(uint24)")));
         assertEq(IHoldfastVault.InvalidTickSpacing.selector, bytes4(keccak256("InvalidTickSpacing(int24)")));
@@ -207,8 +208,8 @@ contract InterfaceSurfaceTest is Test {
     // ─── Added in M3 ─────────────────────────────────────────────────────────────────────────────
 
     function test_vault_m3Additions_matchSpec() public pure {
-        assertEq(IHoldfastVault.periodRecord.selector, bytes4(keccak256("periodRecord(uint64)")));
-        assertEq(IHoldfastVault.frozenQuantities.selector, bytes4(keccak256("frozenQuantities()")));
+        assertEq(IHoldfastLens.periodRecord.selector, bytes4(keccak256("periodRecord(uint64)")));
+        assertEq(IHoldfastLens.frozenQuantities.selector, bytes4(keccak256("frozenQuantities()")));
     }
 }
 

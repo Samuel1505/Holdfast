@@ -276,6 +276,8 @@ struct VaultConfig {
     address poolManager;
     // the mined, bound-later `HoldfastHook`
     address hook;
+    // the stateless `HoldfastSettlement` engine; immutable in the vault, no setter (ADR-031a)
+    address settlement;
     // `token0 < token1`; token1 is the quote currency (ADR-013)
     address token0;
     address token1;
@@ -328,3 +330,69 @@ struct LedgerBuckets {
     uint256 bond1;
 }
 
+/// @notice Everything `HoldfastSettlement.buildRecord` needs to assemble the immutable record of a period
+///         (SPEC.md §9.1). `V1` and `B1` are valued here, from the frozen quantities at `sqrtPriceX96`.
+struct RecordInput {
+    uint64 periodIndex;
+    // unix seconds
+    uint64 periodStart;
+    // unix seconds
+    uint64 settledAt;
+    // `curatorLiable` captured at period open
+    bool curatorLiable;
+    bool degraded;
+    // P, the settlement price
+    uint160 sqrtPriceX96;
+    // the ledger as it stood when the period ran (S0, J0, E0, V0, B0)
+    LedgerState ledger;
+    FrozenQuantities frozen;
+    // seconds in range during the period
+    uint64 inRangeSeconds;
+    uint32 rebalanceCount;
+}
+
+/// @notice Everything the seed unlock needs, computed before the unlock so the callback does no pricing
+///         (`HoldfastSettlement.planSeed`; the vault fills `payer`).
+struct SeedPlan {
+    address payer;
+    uint256 amount0;
+    uint256 amount1;
+    int24 vaultLower;
+    int24 vaultUpper;
+    uint128 vaultLiquidity;
+    uint256 strategyAmount0;
+    uint256 strategyAmount1;
+    int24 benchLower;
+    int24 benchUpper;
+    uint128 benchLiquidity;
+    uint256 benchAmount0;
+    uint256 benchAmount1;
+}
+
+/// @notice Inputs of `HoldfastSettlement.planSettle`: what the settle unlock needs besides the vault's own reads.
+struct SettleInput {
+    // P, the settlement price
+    uint160 sqrtPriceX96;
+    // the curated pool's spot, for the guard on every liquidity add (SPEC.md §8.2)
+    uint160 spotSqrtPriceX96;
+    int24 tickSpacing;
+    uint24 benchmarkHalfWidthTicks;
+    uint16 maxOracleDeviationBps;
+}
+
+/// @notice Inputs of `HoldfastSettlement.planSeed`.
+struct SeedInput {
+    // raw units contributed
+    uint256 amount0;
+    uint256 amount1;
+    // P at seed, and the curated pool's spot (liquidity is sized at spot, valued at P: ADR-004)
+    uint160 oracleSqrtPriceX96;
+    uint160 spotSqrtPriceX96;
+    int24 tickSpacing;
+    uint24 benchmarkHalfWidthTicks;
+    uint24 keeperHalfWidthTicks;
+    uint16 benchmarkBps;
+    uint16 maxOracleDeviationBps;
+    uint256 minRequestQuote;
+    uint128 minBenchmarkLiquidity;
+}

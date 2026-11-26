@@ -71,7 +71,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         assertEq(r.rebalanceCount, 0);
         assertEq(r.inRangeSeconds, 3600);
 
-        PeriodRecord memory stored = vault.periodRecord(0);
+        PeriodRecord memory stored = lens.periodRecord(0);
         assertEq(stored.settledAt, r.settledAt);
         assertEq(stored.v1Quote, r.v1Quote);
 
@@ -134,7 +134,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         // No swap between the freeze and the re-deployment, so the new baseline equals the frozen value (V1 + B1),
         // up to rounding dust left idle.
         assertApproxEqAbs(v0New + b0New, r.v1Quote + r.b1Quote, 1e4, "A is conserved");
-        FrozenQuantities memory fz = vault.frozenQuantities();
+        FrozenQuantities memory fz = lens.frozenQuantities();
         assertGt(fz.vault.fees0 + fz.vault.fees1, 0, "fees were earned and counted in the frozen value");
         _assertLedgerReconciles();
 
@@ -156,7 +156,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         vault.settlePeriod();
 
         uint160 p = _spot();
-        LedgerBuckets memory buckets = vault.buckets();
+        LedgerBuckets memory buckets = lens.buckets();
         FrozenPosition memory v = PositionValuation.freezePosition(
             manager, vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), vault.VAULT_SALT()
         );
@@ -231,7 +231,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         uint160 p1 = _spot();
         _warpToPeriodEnd();
         _swapExactIn(true, 1e15);
-        assertEq(vault.frozenQuantities().frozenPrice, p1);
+        assertEq(lens.frozenQuantities().frozenPrice, p1);
 
         // The oracle then moves far away; settlement must still use the frozen price (T-04).
         oracle.setPrice(TickMath.getSqrtPriceAtTick(500));
@@ -244,7 +244,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         _warpToPeriodEnd();
         oracle.setUnavailable(true);
         _swapExactIn(true, 1e15); // hook freezes with no price
-        assertEq(vault.frozenQuantities().frozenPrice, 0);
+        assertEq(lens.frozenQuantities().frozenPrice, 0);
         oracle.setUnavailable(false);
         _syncOracleToSpot();
         PeriodRecord memory r = vault.settlePeriod();
@@ -312,7 +312,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         // ...but the frozen valuation (what grading will use) is independent of spot: freeze and compare.
         vm.prank(address(hook));
         vault.onBoundary();
-        FrozenQuantities memory f = vault.frozenQuantities();
+        FrozenQuantities memory f = lens.frozenQuantities();
         uint256 v1 = PositionValuation.valueOf(f.vault, f.strategyIdle0, f.strategyIdle1, pControl);
         uint256 principalOnly = PositionValuation.valueOf(
             FrozenPosition(f.vault.lower, f.vault.upper, f.vault.liquidity, 0, 0),
@@ -329,7 +329,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
     // ─── record storage ──────────────────────────────────────────────────────────────────────────
 
     function test_periodRecord_unsettledPeriod_isEmpty() public view {
-        PeriodRecord memory r = vault.periodRecord(7);
+        PeriodRecord memory r = lens.periodRecord(7);
         assertEq(r.settledAt, 0);
         assertEq(r.v0Quote, 0);
     }
@@ -343,10 +343,10 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
             assertEq(r.periodIndex, i);
         }
         assertEq(vault.periodIndex(), 3);
-        assertEq(vault.periodRecord(0).periodIndex, 0);
-        assertEq(vault.periodRecord(1).periodIndex, 1);
-        assertEq(vault.periodRecord(2).periodIndex, 2);
-        assertEq(vault.periodRecord(1).periodStart, vault.periodRecord(0).settledAt);
+        assertEq(lens.periodRecord(0).periodIndex, 0);
+        assertEq(lens.periodRecord(1).periodIndex, 1);
+        assertEq(lens.periodRecord(2).periodIndex, 2);
+        assertEq(lens.periodRecord(1).periodStart, lens.periodRecord(0).settledAt);
         _assertLedgerReconciles();
         _assertNoUnsettledDeltas();
     }

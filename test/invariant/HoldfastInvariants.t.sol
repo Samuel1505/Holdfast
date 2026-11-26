@@ -105,7 +105,7 @@ contract HoldfastInvariants is HoldfastFixture {
     /// @dev The period state and the frozen quantities agree (ADR-023): `Closing` iff the frozen period index is the
     ///      running one.
     function invariant_closingIffFrozenForTheRunningPeriod() public view {
-        FrozenQuantities memory f = vault.frozenQuantities();
+        FrozenQuantities memory f = lens.frozenQuantities();
         bool frozen = f.periodIndex == vault.periodIndex();
         assertEq(frozen, vault.state() == PeriodState.Closing);
     }

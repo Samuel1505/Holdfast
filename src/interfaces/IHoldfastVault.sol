@@ -5,13 +5,9 @@ import {Currency} from "v4-core/src/types/Currency.sol";
 import {PoolId} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {
-    BondInfo,
     ClaimResult,
-    CuratorInfo,
     CuratorPolicy,
     ParamId,
-    Params,
-    FrozenQuantities,
     PeriodRecord,
     PeriodState,
     RebalanceParams,
@@ -809,16 +805,11 @@ interface IHoldfastVault {
     /// @notice The bound `HoldfastHook`.
     function hook() external view returns (address);
 
+    /// @notice The stateless settlement engine; a vault immutable with no setter (ADR-031a).
+    function settlement() external view returns (address);
+
     /// @notice The curated pool's key.
     function poolKey() external view returns (PoolKey memory);
-
-    /// @notice The sum of every ledger bucket denominated in `currency` (ARCHITECTURE.md §3, I-01). Equals the
-    ///         vault's ERC-6909 balance of `currency` in the PoolManager outside of an unlock.
-    /// @param currency token0 or token1 of the curated pool.
-    /// @return amount Raw token units accounted to the vault.
-    function accountedBalance(
-        Currency currency
-    ) external view returns (uint256 amount);
 
     /// @notice The StableLP share token (`hfSTABLE`).
     function stableToken() external view returns (address);
@@ -904,28 +895,6 @@ interface IHoldfastVault {
         uint64 epoch,
         Tranche tranche
     ) external view returns (ClaimResult memory);
-
-    /// @notice Curator bond state.
-    function bondInfo() external view returns (BondInfo memory);
-
-    /// @notice Curator status and claimables.
-    function curatorInfo() external view returns (CuratorInfo memory);
-
-    /// @notice The policy in force for the running period.
-    function policy() external view returns (CuratorPolicy memory);
-
-    /// @notice The parameters in force.
-    function params() external view returns (Params memory);
-
-    /// @notice The quantities frozen at the latest period boundary. Valid for the running period only while
-    ///         `periodIndex` equals the running period's index (ADR-023); the slots are never zeroed.
-    function frozenQuantities() external view returns (FrozenQuantities memory);
-
-    /// @notice The immutable record of a settled period.
-    /// @param periodIndex Index of a settled period.
-    function periodRecord(
-        uint64 periodIndex
-    ) external view returns (PeriodRecord memory);
 
     /// @notice Time-in-range stats of the strategy position, read from the hook.
     /// @return inRange Whether the strategy range contains the current tick.

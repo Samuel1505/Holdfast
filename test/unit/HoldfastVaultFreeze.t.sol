@@ -39,7 +39,7 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
         for (uint256 i; i < 8; ++i) {
             assertTrue(vm.load(address(vault), bytes32(FROZEN_SLOT + i)) != bytes32(0), "slot is non-zero");
         }
-        FrozenQuantities memory f = vault.frozenQuantities();
+        FrozenQuantities memory f = lens.frozenQuantities();
         assertTrue(f.periodIndex != vault.periodIndex(), "placeholder is not valid for period 0");
     }
 
@@ -48,7 +48,7 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
         _syncOracleToSpot();
         _warpToPeriodEnd();
         _freezeNow();
-        FrozenQuantities memory f = vault.frozenQuantities();
+        FrozenQuantities memory f = lens.frozenQuantities();
         assertEq(f.periodIndex, vault.periodIndex(), "valid for the running period");
         assertEq(f.frozenAt, block.timestamp, "placeholder frozenAt was 1");
         assertTrue(f.frozenPrice != 1, "placeholder frozenPrice was 1");
@@ -83,7 +83,7 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
         emit IHoldfastVault.PeriodFrozen(0, uint64(block.timestamp), p);
         _freezeNow();
 
-        FrozenQuantities memory f = vault.frozenQuantities();
+        FrozenQuantities memory f = lens.frozenQuantities();
         FrozenPosition memory v = _liveFrozen(vault.vaultLower(), vault.vaultUpper(), vault.VAULT_SALT());
         FrozenPosition memory b = _liveFrozen(vault.benchLower(), vault.benchUpper(), vault.BENCHMARK_SALT());
         assertEq(f.vault.lower, v.lower);
@@ -98,7 +98,7 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
         assertEq(f.bench.fees1, b.fees1);
         assertGt(f.vault.fees0 + f.vault.fees1, 0, "swaps accrued fees");
 
-        LedgerBuckets memory buckets = vault.buckets();
+        LedgerBuckets memory buckets = lens.buckets();
         assertEq(f.strategyIdle0, buckets.strategyIdle.amount0);
         assertEq(f.strategyIdle1, buckets.strategyIdle.amount1);
         assertEq(f.benchIdle0, buckets.benchmarkIdle.amount0);
@@ -113,13 +113,13 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
         _syncOracleToSpot();
         _warpToPeriodEnd();
         _freezeNow();
-        uint64 firstAt = vault.frozenQuantities().frozenAt;
+        uint64 firstAt = lens.frozenQuantities().frozenAt;
 
         vm.warp(block.timestamp + 100);
         vm.recordLogs();
         _freezeNow();
         assertEq(vm.getRecordedLogs().length, 0, "second call emits nothing");
-        assertEq(vault.frozenQuantities().frozenAt, firstAt, "second call changes nothing");
+        assertEq(lens.frozenQuantities().frozenAt, firstAt, "second call changes nothing");
     }
 
     function test_onBoundary_doesNotMoveAnyAsset() public {
@@ -127,11 +127,11 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
         _warpToPeriodEnd();
         uint256 c0 = manager.balanceOf(address(vault), currency0Id());
         uint256 c1 = manager.balanceOf(address(vault), currency1Id());
-        LedgerBuckets memory before_ = vault.buckets();
+        LedgerBuckets memory before_ = lens.buckets();
         _freezeNow();
         assertEq(manager.balanceOf(address(vault), currency0Id()), c0);
         assertEq(manager.balanceOf(address(vault), currency1Id()), c1);
-        LedgerBuckets memory after_ = vault.buckets();
+        LedgerBuckets memory after_ = lens.buckets();
         assertEq(after_.strategyIdle.amount0, before_.strategyIdle.amount0);
         assertEq(after_.benchmarkIdle.amount1, before_.benchmarkIdle.amount1);
     }
@@ -142,7 +142,7 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
         _warpToPeriodEnd();
         oracle.setPriceAt(_spot(), uint64(block.timestamp - 3601));
         _freezeNow();
-        FrozenQuantities memory f = vault.frozenQuantities();
+        FrozenQuantities memory f = lens.frozenQuantities();
         assertEq(f.frozenPrice, 0);
         assertEq(f.periodIndex, 0);
         assertEq(uint8(vault.state()), uint8(PeriodState.Closing));
@@ -152,29 +152,29 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
         _warpToPeriodEnd();
         oracle.setPriceAt(_spot(), uint64(block.timestamp - 3600));
         _freezeNow();
-        assertEq(vault.frozenQuantities().frozenPrice, _spot());
+        assertEq(lens.frozenQuantities().frozenPrice, _spot());
     }
 
     function test_onBoundary_oracleDown_freezesWithZeroPrice() public {
         _warpToPeriodEnd();
         oracle.setUnavailable(true);
         _freezeNow();
-        assertEq(vault.frozenQuantities().frozenPrice, 0);
-        assertEq(vault.frozenQuantities().periodIndex, 0);
+        assertEq(lens.frozenQuantities().frozenPrice, 0);
+        assertEq(lens.frozenQuantities().periodIndex, 0);
     }
 
     function test_onBoundary_oracleFutureTimestamp_freezesWithZeroPrice() public {
         _warpToPeriodEnd();
         oracle.setPriceAt(_spot(), uint64(block.timestamp + 1));
         _freezeNow();
-        assertEq(vault.frozenQuantities().frozenPrice, 0);
+        assertEq(lens.frozenQuantities().frozenPrice, 0);
     }
 
     function test_onBoundary_oracleZeroPrice_freezesWithZeroPrice() public {
         _warpToPeriodEnd();
         vm.etch(address(oracle), address(new ZeroPriceOracle()).code);
         _freezeNow();
-        assertEq(vault.frozenQuantities().frozenPrice, 0);
+        assertEq(lens.frozenQuantities().frozenPrice, 0);
     }
 
     /// @dev A malformed reply must not revert the freeze: a `try` would not catch an ABI decode failure.
@@ -186,8 +186,8 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
             // Runtime code of a fresh instance carries its immutable `kind`.
             vm.etch(address(oracle), address(new MalformedOracle(MalformedOracle.Kind(k))).code);
             _freezeNow();
-            assertEq(vault.frozenQuantities().frozenPrice, 0, "malformed reply is no price");
-            assertEq(vault.frozenQuantities().periodIndex, 0, "but the freeze still happened");
+            assertEq(lens.frozenQuantities().frozenPrice, 0, "malformed reply is no price");
+            assertEq(lens.frozenQuantities().periodIndex, 0, "but the freeze still happened");
             assertEq(uint8(vault.state()), uint8(PeriodState.Closing));
         }
     }
@@ -203,8 +203,8 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
         vm.etch(address(oracle), address(new GasHogOracle()).code);
         _freezeNow();
         uint256 hogged = vm.lastCallGas().gasTotalUsed;
-        assertEq(vault.frozenQuantities().frozenPrice, 0);
-        assertEq(vault.frozenQuantities().periodIndex, 0);
+        assertEq(lens.frozenQuantities().frozenPrice, 0);
+        assertEq(lens.frozenQuantities().periodIndex, 0);
         // The hog burns its 30k cap and no more.
         assertLe(hogged, normal + vault.ORACLE_GAS_CAP());
     }

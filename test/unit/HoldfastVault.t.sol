@@ -18,6 +18,7 @@ import {MockPriceOracle} from "src/oracle/MockPriceOracle.sol";
 import {PriceMath} from "src/libraries/PriceMath.sol";
 import {HoldfastVault} from "src/HoldfastVault.sol";
 import {IHoldfastHook} from "src/interfaces/IHoldfastHook.sol";
+import {IHoldfastLens} from "src/interfaces/IHoldfastLens.sol";
 import {IHoldfastVault} from "src/interfaces/IHoldfastVault.sol";
 import {EpochMath} from "src/libraries/EpochMath.sol";
 import {ITrancheToken} from "src/interfaces/ITrancheToken.sol";
@@ -109,10 +110,10 @@ contract HoldfastVaultTest is HoldfastFixture {
         assertEq(stable.decimals(), 18);
         assertEq(active.decimals(), 18);
 
-        Params memory p = vault.params();
+        Params memory p = lens.params();
         assertEq(p.periodLength, 3600);
         assertEq(p.benchmarkBps, 10);
-        CuratorPolicy memory pol = vault.policy();
+        CuratorPolicy memory pol = lens.policy();
         assertEq(pol.keeperHalfWidthTicks, 600);
     }
 
@@ -490,7 +491,7 @@ contract HoldfastVaultTest is HoldfastFixture {
         assertEq(token1.balanceOf(address(manager)), 1500e18);
 
         // What the positions did not take is idle, as 6909 claims, and the buckets reconcile (I-01).
-        LedgerBuckets memory b = vault.buckets();
+        LedgerBuckets memory b = lens.buckets();
         assertGt(uint256(b.strategyIdle.amount1), 400e18, "surplus token1 is idle on the strategy side");
         assertLt(uint256(b.strategyIdle.amount0), 1e6, "token0 is used up to rounding");
         _assertLedgerReconciles();
@@ -503,7 +504,7 @@ contract HoldfastVaultTest is HoldfastFixture {
         _deployProtocol(18, 18, 0);
         _initializePool(0);
         _seed(1000e18, 1000e18);
-        LedgerBuckets memory b = vault.buckets();
+        LedgerBuckets memory b = lens.buckets();
         // Position amounts + idle on each side equal the allotment (1000e18 * 10 bps = 1e18 each token).
         uint128 benchL = _positionLiquidity(-120, 120, vault.BENCHMARK_SALT());
         assertGt(benchL, 0);
@@ -554,7 +555,7 @@ contract HoldfastVaultTest is HoldfastFixture {
         _initializePool(0);
         // 10 bps of 100e18 + 7 wei: the benchmark must never receive more than benchmarkBps of a contribution.
         _seed(100e18 + 7, 100e18 + 7);
-        LedgerBuckets memory b = vault.buckets();
+        LedgerBuckets memory b = lens.buckets();
         assertLe(uint256(b.benchmarkIdle.amount0), uint256(100e18 + 7) * 10 / 10_000);
     }
 
@@ -616,15 +617,16 @@ contract HoldfastVaultTest is HoldfastFixture {
         (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = v.ledger();
         assertEq(s + e, 0);
         assertEq(j, v0 + b0);
-        assertEq(v.params().periodLength, 3600);
-        assertEq(v.policy().keeperHalfWidthTicks, 600);
+        assertEq(IHoldfastLens(address(lens)).params().periodLength, 3600);
+        assertEq(IHoldfastLens(address(lens)).policy().keeperHalfWidthTicks, 600);
+        assertEq(v.settlement(), address(settlement));
         PoolKey memory k = v.poolKey();
         assertEq(Currency.unwrap(k.currency0), address(token0));
         assertEq(Currency.unwrap(k.currency1), address(token1));
         assertEq(k.fee, FEE);
         assertEq(k.tickSpacing, TICK_SPACING);
         assertEq(address(k.hooks), address(hook));
-        assertEq(v.accountedBalance(k.currency0), vault.accountedBalance(k.currency0));
+        assertEq(lens.accountedBalance(k.currency0), manager.balanceOf(address(vault), currency0Id()));
     }
 
     function test_abi_initializeAndSeedSelectorsMatchInterface() public {
@@ -637,7 +639,7 @@ contract HoldfastVaultTest is HoldfastFixture {
 
     function test_accountedBalance_unknownCurrency_isZero() public {
         _setUpSeededParity();
-        assertEq(vault.accountedBalance(Currency.wrap(attacker)), 0);
+        assertEq(lens.accountedBalance(Currency.wrap(attacker)), 0);
     }
 
     // ─── ownership (Ownable2Step) ────────────────────────────────────────────────────────────────

@@ -19,16 +19,16 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
 import {LiquidityAmounts} from "v4-periphery/src/libraries/LiquidityAmounts.sol";
+import {IExtsload} from "./interfaces/IExtsload.sol";
 import {IHoldfastHook} from "./interfaces/IHoldfastHook.sol";
+import {IHoldfastSettlement} from "./interfaces/IHoldfastSettlement.sol";
 import {IHoldfastVault} from "./interfaces/IHoldfastVault.sol";
 import {IPriceOracle} from "./interfaces/IPriceOracle.sol";
-import {BpsMath} from "./libraries/BpsMath.sol";
 import {EpochMath} from "./libraries/EpochMath.sol";
 import {ParamBounds} from "./libraries/ParamBounds.sol";
 import {PoolReader} from "./libraries/PoolReader.sol";
 import {PositionValuation} from "./libraries/PositionValuation.sol";
 import {PriceMath} from "./libraries/PriceMath.sol";
-import {RangeLib} from "./libraries/RangeLib.sol";
 import {TrancheToken} from "./tokens/TrancheToken.sol";
 import {
     CuratorPolicy,
@@ -40,6 +40,10 @@ import {
     Params,
     PeriodRecord,
     PeriodState,
+    RecordInput,
+    SeedInput,
+    SeedPlan,
+    SettleInput,
     VaultConfig
 } from "./types/HoldfastTypes.sol";
 
@@ -54,7 +58,7 @@ import {
 ///      otherwise). The contract does not yet inherit `IHoldfastVault` because the settlement, epoch, curator
 ///      and bond surfaces land in M3–M8; every function it does expose matches the interface (ABI-pinned by
 ///      `HoldfastVault.t.sol`) and it will inherit the interface when the surface is complete.
-contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransient {
+contract HoldfastVault is IUnlockCallback, IExtsload, Ownable2Step, ReentrancyGuardTransient {
     using CurrencyLibrary for Currency;
     using PoolIdLibrary for PoolKey;
     using SafeCast for uint256;
@@ -69,6 +73,9 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
 
     /// @notice The bound `HoldfastHook`.
     address public immutable hook;
+
+    /// @notice The stateless `HoldfastSettlement` engine (ADR-031a). Set once at construction; no setter.
+    IHoldfastSettlement public immutable settlement;
 
     /// @notice token0 of the curated pool.
     address public immutable token0;
@@ -181,23 +188,6 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
         int24 benchUpper;
     }
 
-    /// @dev Everything the seed unlock needs, computed before the unlock so the callback does no pricing.
-    struct SeedPlan {
-        address payer;
-        uint256 amount0;
-        uint256 amount1;
-        int24 vaultLower;
-        int24 vaultUpper;
-        uint128 vaultLiquidity;
-        uint256 strategyAmount0;
-        uint256 strategyAmount1;
-        int24 benchLower;
-        int24 benchUpper;
-        uint128 benchLiquidity;
-        uint256 benchAmount0;
-        uint256 benchAmount1;
-    }
-
     // ─── Construction ─────────────────────────────────────────────────────────────────────────────
 
     /// @param cfg Pool identity and roles (`VaultConfig`).
@@ -214,6 +204,7 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
     ) Ownable(_nonZero(cfg.owner)) {
         POOL_MANAGER = IPoolManager(_nonZero(cfg.poolManager));
         hook = _nonZero(cfg.hook);
+        settlement = IHoldfastSettlement(_nonZero(cfg.settlement));
         token0 = _nonZero(cfg.token0);
         token1 = _nonZero(cfg.token1);
         oracle = _nonZero(cfg.oracle);
@@ -402,12 +393,17 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
         uint160 price = f.frozenPrice != 0 ? f.frozenPrice : _oraclePrice(gasleft());
         if (price == 0) revert IHoldfastVault.OracleUnavailable();
 
-        // Spot guard: every liquidity add below happens at spot, so spot must be near the settlement price.
+        // Spot guard and the new benchmark range, from the engine (SPEC.md §8.2, §8.8).
         (uint160 spot,,,) = POOL_MANAGER.getSlot0(poolId);
-        uint256 deviation = PriceMath.deviationBps(spot, price);
-        if (deviation > _params.maxOracleDeviationBps) revert IHoldfastVault.SpotDeviationTooHigh(deviation);
-
-        (int24 newBenchLower, int24 newBenchUpper) = RangeLib.centredRange(price, tickSpacing, benchmarkHalfWidthTicks);
+        (int24 newBenchLower, int24 newBenchUpper) = settlement.planSettle(
+            SettleInput({
+                sqrtPriceX96: price,
+                spotSqrtPriceX96: spot,
+                tickSpacing: tickSpacing,
+                benchmarkHalfWidthTicks: benchmarkHalfWidthTicks,
+                maxOracleDeviationBps: _params.maxOracleDeviationBps
+            })
+        );
         // The unlock returns the callback's empty payload.
         // forge-lint: disable-next-line(unused-return)
         POOL_MANAGER.unlock(abi.encode(ACTION_SETTLE, abi.encode(SettlePlan(newBenchLower, newBenchUpper))));
@@ -472,55 +468,32 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
         return (l.stableQuote, l.activeQuote, l.escrowQuote, l.v0Quote, l.b0Quote);
     }
 
-    /// @notice The quantities frozen at the latest boundary; valid for the running period only while
-    ///         `periodIndex` equals the running period's index (ADR-023).
-    function frozenQuantities() external view returns (FrozenQuantities memory) {
-        return _frozen;
-    }
-
-    /// @notice The immutable record of a settled period; all zero for a period that has not settled.
-    /// @param index Period index.
-    function periodRecord(
-        uint64 index
-    ) external view returns (PeriodRecord memory) {
-        return _records[index];
-    }
-
-    /// @notice The ERC-6909 bucket ledger (ARCHITECTURE.md §3).
-    function buckets() external view returns (LedgerBuckets memory) {
-        return _buckets;
-    }
-
-    /// @notice The owner-tunable parameters.
-    function params() external view returns (Params memory) {
-        return _params;
-    }
-
-    /// @notice The curator policy in force.
-    function policy() external view returns (CuratorPolicy memory) {
-        return _policy;
-    }
-
-    /// @notice The sum of every ledger bucket denominated in `currency` (ARCHITECTURE.md §3, I-01).
-    /// @dev Equals the vault's ERC-6909 balance of `currency` in the PoolManager outside an unlock. Returns 0
-    ///      for a currency that is not token0 or token1.
-    /// @param currency token0 or token1 of the curated pool.
-    /// @return amount Raw token units accounted to the vault.
-    function accountedBalance(
-        Currency currency
-    ) external view returns (uint256 amount) {
-        address token = Currency.unwrap(currency);
-        LedgerBuckets memory b = _buckets;
-        if (token == token0) {
-            return uint256(b.strategyIdle.amount0) + b.benchmarkIdle.amount0 + b.pendingDeposit[0].amount0
-                + b.pendingDeposit[1].amount0 + b.withdrawalPayout.amount0 + b.curatorPayable.amount0 + b.refund.amount0;
+    /// @inheritdoc IExtsload
+    function extsload(
+        bytes32 slot
+    ) external view returns (bytes32 value) {
+        // Every slot is public chain state; this only saves the vault the ABI encoders of its struct views (ADR-031a).
+        assembly ("memory-safe") {
+            value := sload(slot)
         }
-        if (token == token1) {
-            return uint256(b.strategyIdle.amount1) + b.benchmarkIdle.amount1 + b.pendingDeposit[0].amount1
-                + b.pendingDeposit[1].amount1 + b.withdrawalPayout.amount1 + b.curatorPayable.amount1 + b.refund.amount1
-                + b.bond1;
+    }
+
+    /// @inheritdoc IExtsload
+    function extsload(
+        bytes32 startSlot,
+        uint256 nSlots
+    ) external view returns (bytes32[] memory values) {
+        assembly ("memory-safe") {
+            values := mload(0x40)
+            mstore(values, nSlots)
+            let end := add(add(values, 0x20), shl(5, nSlots))
+            mstore(0x40, end)
+            let out := add(values, 0x20)
+            for {} lt(out, end) {
+                out := add(out, 0x20)
+                startSlot := add(startSlot, 1)
+            } { mstore(out, sload(startSlot)) }
         }
-        return 0;
     }
 
     // ─── Internal: seed ───────────────────────────────────────────────────────────────────────────
@@ -555,56 +528,29 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
         // forge-lint: disable-end(unsafe-typecast)
     }
 
-    /// @dev Prices and sizes both seed positions (all reads; no state change). Liquidity is computed at the
-    ///      pool's spot price because that is what the PoolManager charges; valuation uses the oracle (ADR-004).
+    /// @dev Prices and sizes both seed positions in the engine (ADR-031a); the vault supplies spot and the parameters.
     function _planSeed(
         uint256 amount0,
         uint256 amount1,
         uint160 oracleSqrtPriceX96
     ) private view returns (SeedPlan memory plan) {
         (uint160 spotSqrtPriceX96,,,) = POOL_MANAGER.getSlot0(poolId);
-        uint256 deviation = PriceMath.deviationBps(spotSqrtPriceX96, oracleSqrtPriceX96);
-        if (deviation > _params.maxOracleDeviationBps) revert IHoldfastVault.SpotDeviationTooHigh(deviation);
-
-        uint256 required = 100 * minRequestQuote;
-        uint256 value = PriceMath.valueInQuote(amount0, amount1, oracleSqrtPriceX96);
-        if (value < required) revert IHoldfastVault.SeedTooSmall(value, required);
-
+        plan = settlement.planSeed(
+            SeedInput({
+                amount0: amount0,
+                amount1: amount1,
+                oracleSqrtPriceX96: oracleSqrtPriceX96,
+                spotSqrtPriceX96: spotSqrtPriceX96,
+                tickSpacing: tickSpacing,
+                benchmarkHalfWidthTicks: benchmarkHalfWidthTicks,
+                keeperHalfWidthTicks: _policy.keeperHalfWidthTicks,
+                benchmarkBps: _params.benchmarkBps,
+                maxOracleDeviationBps: _params.maxOracleDeviationBps,
+                minRequestQuote: minRequestQuote,
+                minBenchmarkLiquidity: minBenchmarkLiquidity
+            })
+        );
         plan.payer = msg.sender;
-        plan.amount0 = amount0;
-        plan.amount1 = amount1;
-
-        // Rounds down: the benchmark never receives more than `benchmarkBps` of a contribution.
-        plan.benchAmount0 = BpsMath.mulBpsDown(amount0, _params.benchmarkBps);
-        plan.benchAmount1 = BpsMath.mulBpsDown(amount1, _params.benchmarkBps);
-        plan.strategyAmount0 = amount0 - plan.benchAmount0;
-        plan.strategyAmount1 = amount1 - plan.benchAmount1;
-
-        (plan.benchLower, plan.benchUpper) =
-            RangeLib.centredRange(oracleSqrtPriceX96, tickSpacing, benchmarkHalfWidthTicks);
-        (plan.vaultLower, plan.vaultUpper) =
-            RangeLib.centredRange(oracleSqrtPriceX96, tickSpacing, _policy.keeperHalfWidthTicks);
-
-        plan.benchLiquidity = LiquidityAmounts.getLiquidityForAmounts(
-            spotSqrtPriceX96,
-            TickMath.getSqrtPriceAtTick(plan.benchLower),
-            TickMath.getSqrtPriceAtTick(plan.benchUpper),
-            plan.benchAmount0,
-            plan.benchAmount1
-        );
-        if (plan.benchLiquidity < minBenchmarkLiquidity) {
-            revert IHoldfastVault.SeedTooSmall(plan.benchLiquidity, minBenchmarkLiquidity);
-        }
-        plan.vaultLiquidity = LiquidityAmounts.getLiquidityForAmounts(
-            spotSqrtPriceX96,
-            TickMath.getSqrtPriceAtTick(plan.vaultLower),
-            TickMath.getSqrtPriceAtTick(plan.vaultUpper),
-            plan.strategyAmount0,
-            plan.strategyAmount1
-        );
-        // A zero `vaultLiquidity` needs a strategy range over 99x wider than the benchmark's at an extreme price. It
-        // is not checked here: adding zero liquidity to a new position makes the PoolManager revert
-        // `CannotUpdateEmptyPosition`, so the seed fails atomically either way.
     }
 
     /// @dev SEED action: pull the owner's tokens into the PoolManager and park them as 6909 claims, record each
@@ -707,16 +653,11 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
         // `state` leaves `Open` in this same function and `onBoundary` is hook-only.
         // forge-lint: disable-start(reentrancy-events)
         uint64 index = periodIndex;
-        (FrozenPosition memory v, FrozenPosition memory b) = PoolReader.readFreeze(
-            POOL_MANAGER,
-            poolId,
-            address(this),
-            PoolReader.PositionKey(vaultLower, vaultUpper, VAULT_SALT),
-            PoolReader.PositionKey(benchLower, benchUpper, BENCHMARK_SALT)
-        );
+        (FrozenPosition memory v, FrozenPosition memory b) = _readPositions();
         PairAmounts memory strategy = _buckets.strategyIdle;
         PairAmounts memory benchmark = _buckets.benchmarkIdle;
-        uint160 price = _oraclePrice(ORACLE_GAS_CAP);
+        // A non-constant cap keeps the compiler from cloning `_oraclePrice` for this call site (ADR-031a: one copy).
+        uint160 price = _oraclePrice(gasleft() < ORACLE_GAS_CAP ? gasleft() : ORACLE_GAS_CAP);
         uint64 nowTs = _now64();
 
         _frozen = FrozenQuantities({
@@ -765,12 +706,13 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
         PoolKey memory key = poolKey();
         (uint160 spot,,,) = POOL_MANAGER.getSlot0(poolId);
 
+        // One batched read of both live positions (before either is modified).
+        (FrozenPosition memory live, FrozenPosition memory liveBench) = _readPositions();
+
         // §8.8: benchmark.
-        (uint128 benchLiquidity,,) =
-            POOL_MANAGER.getPositionInfo(poolId, address(this), benchLower, benchUpper, BENCHMARK_SALT);
-        if (benchLiquidity > 0) {
+        if (liveBench.liquidity > 0) {
             (int256 d0, int256 d1) =
-                _modify(key, benchLower, benchUpper, -int256(uint256(benchLiquidity)), BENCHMARK_SALT);
+                _modify(key, benchLower, benchUpper, -int256(uint256(liveBench.liquidity)), BENCHMARK_SALT);
             _applyIdle(_buckets.benchmarkIdle, d0, d1);
         }
         // The new range is announced by `PeriodSettled` and read back through `benchLower`/`benchUpper`.
@@ -781,9 +723,7 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
         _deployIdle(key, _buckets.benchmarkIdle, plan.benchLower, plan.benchUpper, BENCHMARK_SALT, spot);
 
         // §8.9: strategy. A zero-delta modify collects fees; it is only legal on a non-empty position.
-        (uint128 vaultLiquidity,,) =
-            POOL_MANAGER.getPositionInfo(poolId, address(this), vaultLower, vaultUpper, VAULT_SALT);
-        if (vaultLiquidity > 0) {
+        if (live.liquidity > 0) {
             (int256 f0, int256 f1) = _modify(key, vaultLower, vaultUpper, 0, VAULT_SALT);
             _applyIdle(_buckets.strategyIdle, f0, f1);
         }
@@ -824,31 +764,27 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
         (,, uint64 cumulativeInRange) = IHoldfastHook(hook).rangeStats();
         LedgerState memory l = _ledger;
 
-        record = PeriodRecord({
-            periodIndex: closed,
-            periodStart: periodStart,
-            settledAt: nowTs,
-            curatorLiable: false,
-            degraded: false,
-            sqrtPriceX96: price,
-            v0Quote: l.v0Quote,
-            v1Quote: PositionValuation.valueOf(f.vault, f.strategyIdle0, f.strategyIdle1, price),
-            b0Quote: l.b0Quote,
-            b1Quote: PositionValuation.valueOf(f.bench, f.benchIdle0, f.benchIdle1, price),
-            gradeQuote: 0,
-            feeQuote: 0,
-            coverEscrowQuote: 0,
-            coverBondQuote: 0,
-            stableQuote: l.stableQuote,
-            activeQuote: l.activeQuote,
-            escrowQuote: l.escrowQuote,
-            inRangeSeconds: cumulativeInRange - _inRangeAtOpen,
-            rebalanceCount: 0
-        });
+        record = settlement.buildRecord(
+            RecordInput({
+                periodIndex: closed,
+                periodStart: periodStart,
+                settledAt: nowTs,
+                curatorLiable: false,
+                degraded: false,
+                sqrtPriceX96: price,
+                ledger: l,
+                frozen: f,
+                inRangeSeconds: cumulativeInRange - _inRangeAtOpen,
+                rebalanceCount: 0
+            })
+        );
         _records[closed] = record;
 
-        l.v0Quote = _liveValue(vaultLower, vaultUpper, VAULT_SALT, _buckets.strategyIdle, price);
-        l.b0Quote = _liveValue(benchLower, benchUpper, BENCHMARK_SALT, _buckets.benchmarkIdle, price);
+        (FrozenPosition memory liveVault, FrozenPosition memory liveBench) = _readPositions();
+        l.v0Quote =
+            PositionValuation.valueOf(liveVault, _buckets.strategyIdle.amount0, _buckets.strategyIdle.amount1, price);
+        l.b0Quote =
+            PositionValuation.valueOf(liveBench, _buckets.benchmarkIdle.amount0, _buckets.benchmarkIdle.amount1, price);
         _ledger = l;
         _inRangeAtOpen = cumulativeInRange;
 
@@ -879,19 +815,15 @@ contract HoldfastVault is IUnlockCallback, Ownable2Step, ReentrancyGuardTransien
         // forge-lint: disable-end(reentrancy-events)
     }
 
-    /// @dev Value at `price` of the live position plus its idle bucket (ACCOUNTING.md §3.1).
-    function _liveValue(
-        int24 lower,
-        int24 upper,
-        bytes32 salt,
-        PairAmounts storage idle,
-        uint160 price
-    ) private view returns (uint256) {
-        return PositionValuation.valueOf(
-            PositionValuation.freezePosition(POOL_MANAGER, poolId, address(this), lower, upper, salt),
-            idle.amount0,
-            idle.amount1,
-            price
+    /// @dev Both live positions (ticks, liquidity, uncollected fees) in one batched read of the PoolManager. One shared
+    ///      copy serves the freeze, the settle unlock and the `V0`/`B0` re-base (ADR-027, ADR-031a).
+    function _readPositions() private view returns (FrozenPosition memory v, FrozenPosition memory b) {
+        return PoolReader.readFreeze(
+            POOL_MANAGER,
+            poolId,
+            address(this),
+            PoolReader.PositionKey(vaultLower, vaultUpper, VAULT_SALT),
+            PoolReader.PositionKey(benchLower, benchUpper, BENCHMARK_SALT)
         );
     }
 

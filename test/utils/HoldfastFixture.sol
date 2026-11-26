@@ -20,6 +20,8 @@ import {IHoldfastHook} from "src/interfaces/IHoldfastHook.sol";
 import {IHoldfastVault} from "src/interfaces/IHoldfastVault.sol";
 import {HoldfastHook} from "src/HoldfastHook.sol";
 import {HoldfastVault} from "src/HoldfastVault.sol";
+import {HoldfastLens} from "src/HoldfastLens.sol";
+import {HoldfastSettlement} from "src/HoldfastSettlement.sol";
 import {MockPriceOracle} from "src/oracle/MockPriceOracle.sol";
 import {CuratorPolicy, Params, VaultConfig} from "src/types/HoldfastTypes.sol";
 import {MockERC20Decimals} from "./MockERC20Decimals.sol";
@@ -42,6 +44,8 @@ abstract contract HoldfastFixture is Deployers {
 
     HoldfastHook internal hook;
     HoldfastVault internal vault;
+    HoldfastLens internal lens;
+    HoldfastSettlement internal settlement;
     MockPriceOracle internal oracle;
     MockERC20Decimals internal token0;
     MockERC20Decimals internal token1;
@@ -93,6 +97,7 @@ abstract contract HoldfastFixture is Deployers {
     ) internal {
         vm.warp(START_TIME);
         deployFreshManagerAndRouters();
+        settlement = new HoldfastSettlement();
         MockERC20Decimals a = new MockERC20Decimals("Token A", "TKA", decimals0);
         MockERC20Decimals b = new MockERC20Decimals("Token B", "TKB", decimals1);
         // v4 sorts by address and the decimals follow the token, so redeploy token0 until it sorts below token1.
@@ -108,6 +113,7 @@ abstract contract HoldfastFixture is Deployers {
         return VaultConfig({
             poolManager: address(manager),
             hook: address(hook),
+            settlement: address(settlement),
             token0: address(token0),
             token1: address(token1),
             fee: FEE,
@@ -135,6 +141,7 @@ abstract contract HoldfastFixture is Deployers {
         VaultConfig memory cfg = _baseConfig();
         cfg.minBenchmarkLiquidity = minBenchmarkLiquidity_;
         vault = new HoldfastVault(cfg, params_, policy_);
+        lens = new HoldfastLens(address(vault));
         hook.bindVault(address(vault));
 
         curatedKey = vault.poolKey();
@@ -196,12 +203,12 @@ abstract contract HoldfastFixture is Deployers {
     function _assertLedgerReconciles() internal view {
         assertEq(
             manager.balanceOf(address(vault), currency0Id()),
-            vault.accountedBalance(Currency.wrap(address(token0))),
+            lens.accountedBalance(Currency.wrap(address(token0))),
             "I-01 token0"
         );
         assertEq(
             manager.balanceOf(address(vault), currency1Id()),
-            vault.accountedBalance(Currency.wrap(address(token1))),
+            lens.accountedBalance(Currency.wrap(address(token1))),
             "I-01 token1"
         );
     }

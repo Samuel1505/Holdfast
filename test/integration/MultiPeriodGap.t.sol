@@ -29,7 +29,7 @@ contract MultiPeriodGapTest is HoldfastFixture {
 
         // No empty periods exist in between.
         for (uint64 i = 1; i <= 5; ++i) {
-            assertEq(vault.periodRecord(i).settledAt, 0);
+            assertEq(lens.periodRecord(i).settledAt, 0);
         }
         _assertLedgerReconciles();
     }
@@ -40,15 +40,15 @@ contract MultiPeriodGapTest is HoldfastFixture {
         _syncOracleToSpot();
         _swapExactIn(true, 10e18); // first swap after the boundary: the hook freezes here
         uint256 freezeAt = vm.getBlockTimestamp();
-        assertEq(vault.frozenQuantities().frozenAt, freezeAt);
+        assertEq(lens.frozenQuantities().frozenAt, freezeAt);
 
         vm.warp(freezeAt + 3 * LEN); // more periods pass with no settlement
         _syncOracleToSpot();
         PeriodRecord memory r = vault.settlePeriod();
         assertEq(r.periodIndex, 0);
         assertEq(vault.periodIndex(), 1);
-        assertEq(vault.periodRecord(1).settledAt, 0);
-        assertEq(vault.frozenQuantities().frozenAt, freezeAt, "freeze moment was the swap, not the late settlement");
+        assertEq(lens.periodRecord(1).settledAt, 0);
+        assertEq(lens.frozenQuantities().frozenAt, freezeAt, "freeze moment was the swap, not the late settlement");
     }
 
     function test_afterTheGap_nextPeriodIsNormal() public {

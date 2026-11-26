@@ -28,7 +28,7 @@ contract HoldfastHookBoundaryTest is HoldfastFixture {
 
         assertTrue(hook.boundaryFired());
         assertEq(uint8(vault.state()), uint8(PeriodState.Closing));
-        FrozenQuantities memory f = vault.frozenQuantities();
+        FrozenQuantities memory f = lens.frozenQuantities();
         assertEq(f.periodIndex, 0);
         assertEq(f.frozenAt, block.timestamp);
     }
@@ -36,11 +36,11 @@ contract HoldfastHookBoundaryTest is HoldfastFixture {
     function test_secondSwap_doesNotRefire() public {
         _warpToPeriodEnd();
         _swapExactIn(true, 1e15);
-        uint64 frozenAt = vault.frozenQuantities().frozenAt;
+        uint64 frozenAt = lens.frozenQuantities().frozenAt;
         vm.warp(block.timestamp + 50);
         vm.recordLogs();
         _swapExactIn(false, 1e15);
-        assertEq(vault.frozenQuantities().frozenAt, frozenAt, "freeze time is the first swap's");
+        assertEq(lens.frozenQuantities().frozenAt, frozenAt, "freeze time is the first swap's");
         assertEq(uint8(vault.state()), uint8(PeriodState.Closing));
     }
 
@@ -57,22 +57,22 @@ contract HoldfastHookBoundaryTest is HoldfastFixture {
         _syncOracleToSpot();
         _swapExactIn(false, 1e15);
         assertTrue(hook.boundaryFired());
-        assertEq(vault.frozenQuantities().periodIndex, 1);
+        assertEq(lens.frozenQuantities().periodIndex, 1);
     }
 
     function test_swap_whenOracleDown_stillSucceeds_andFreezesWithZeroPrice() public {
         _warpToPeriodEnd();
         oracle.setUnavailable(true);
         _swapExactIn(true, 1e15);
-        assertEq(vault.frozenQuantities().frozenPrice, 0);
+        assertEq(lens.frozenQuantities().frozenPrice, 0);
         assertEq(uint8(vault.state()), uint8(PeriodState.Closing));
     }
 
     function test_swapAfterSeveralPeriodsOfSilence_freezesTheOpenPeriodOnce() public {
         vm.warp(vault.periodEnd() + 5 * 3600);
         _swapExactIn(true, 1e15);
-        assertEq(vault.frozenQuantities().periodIndex, 0);
-        assertEq(vault.frozenQuantities().frozenAt, block.timestamp);
+        assertEq(lens.frozenQuantities().periodIndex, 0);
+        assertEq(lens.frozenQuantities().frozenAt, block.timestamp);
     }
 
     function test_hookConstants_areSizedFromMeasuredGas() public view {

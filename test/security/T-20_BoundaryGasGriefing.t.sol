@@ -58,7 +58,7 @@ contract T20_BoundaryGasGriefingTest is HoldfastFixture {
         assertTrue(ok2);
         assertTrue(hook.boundaryFired());
         assertEq(uint8(vault.state()), uint8(PeriodState.Closing));
-        assertEq(vault.frozenQuantities().frozenAt, block.timestamp);
+        assertEq(lens.frozenQuantities().frozenAt, block.timestamp);
     }
 
     function test_T20_requiredGas_matchesTheFormula() public view {
@@ -73,7 +73,7 @@ contract T20_BoundaryGasGriefingTest is HoldfastFixture {
     ) public {
         gasLimit = bound(gasLimit, 150_000, 1_500_000);
         (bool ok, bytes memory ret) = address(swapRouter).call{gas: gasLimit}(_swapCall());
-        bool frozen = vault.frozenQuantities().periodIndex == vault.periodIndex();
+        bool frozen = lens.frozenQuantities().periodIndex == vault.periodIndex();
         assertEq(ok, frozen, "swap succeeds if and only if the freeze happened");
         if (ok) {
             assertTrue(hook.boundaryFired());
