@@ -27,6 +27,7 @@ help: ## List targets
 install: ## Fetch the pinned submodules (ADR-014); nested ones only where the remappings use them
 	git submodule update --init
 	git -C lib/v4-core submodule update --init lib/solmate
+	git -C lib/v4-periphery submodule update --init lib/permit2
 
 # ─── Build ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -62,7 +63,7 @@ test-fork: ## Fork tests (needs UNICHAIN_RPC_URL / UNICHAIN_SEPOLIA_RPC_URL) —
 
 .PHONY: coverage
 coverage: ## lcov report + gate check (docs/TESTING.md §8)
-	$(FORGE) coverage --ir-minimum --report lcov --report-file lcov.info --no-match-path "{test/fork/*,test/unit/LibraryGas.t.sol}"
+	$(FORGE) coverage --ir-minimum --report lcov --report-file lcov.info --no-match-path "{test/fork/*,test/unit/LibraryGas.t.sol,test/unit/DeploymentGas.t.sol}"
 	script/ci/coverage_gate.sh lcov.info
 
 # ─── Gas ──────────────────────────────────────────────────────────────────────────────────────────
