@@ -407,6 +407,90 @@ logic are still to come.
    values, liquidity deltas, record fields) for the vault to apply.
 **Consequences:** Q-11 is resolved by this policy; the trigger above governs any split.
 
+## ADR-030 — M3 scope, freeze gas budget, and what "never zeroed" can guarantee
+**Status:** Proposed (M3; pending human review)
+**Context:** M3 adds the freeze, the hook's boundary trigger and `settlePeriod` up to the benchmark re-centre and
+redeploy. Measuring them changed two assumptions of ADR-023 and ADR-027.
+**Decision:**
+1. **`settlePeriod` scope.** It runs freeze-if-needed (§8.1), price selection and the spot guard (§8.2), the benchmark
+   re-centre (§8.8) and redeploy and next-period open (§8.9). Grading (§8.3), the waterfall (§8.4) and flows
+   (§8.5-8.6) are M4-M6, so `S`, `J`, `E` are unchanged by a settlement and I-02 after settlement is an M5 invariant.
+   The `PeriodRecord` carries `V0`, `V1`, `B0`, `B1` (the last two valued from the frozen quantities at `P`), the
+   settlement price, and in-range seconds; grade, fee and cover are zero until M4.
+2. **No degraded path yet.** §8.2 steps 3 and 4 (outage window, then degraded settlement) both revert
+   `OracleUnavailable` until M6 adds §8.7. No withdrawal exists before M6, so no one is blocked.
+3. **Oracle read.** The freeze calls the oracle with `staticcall` under `ORACLE_GAS_CAP` and reads exactly two words
+   of the reply by hand (assembly): a revert, an out-of-gas, a short or long reply, an out-of-range value or a stale
+   timestamp all yield `frozenPrice = 0` and the freeze completes. A Solidity `try` would not do: an ABI decode
+   failure of the reply reverts the caller and would fail the freeze (tested with four malformed oracles).
+4. **"Never zeroed" is weaker than ADR-023 said.** The freeze never `delete`s a slot and `seed` primes all eight with a
+   non-zero placeholder, but a slot whose fields are all legitimately zero (no fees accrued, no idle left, and
+   `periodIndex` in period 0) stores zero, and the next freeze then pays a 22.1k zero-to-non-zero write instead of 5k.
+   The gas budget therefore uses the worst case, not the typical one.
+5. **Measured `onBoundary` gas** (`snapshots/HoldfastVault.json`, test file `HoldfastVaultFreeze.t.sol`): typical
+   (fees accrued) 128k-143k; period 1 after a fee-less period 185k-191k; absolute worst case with all eight slots
+   reading zero 220k. ADR-027's 150k target holds for the typical case only.
+6. **Limit.** `BOUNDARY_GAS_LIMIT = 450,000` (2x the 220k worst case, rounded up so the `/ 2` test has headroom);
+   `BOUNDARY_GAS_RESERVE` is raised from 50,000 to 100,000 because `afterSwap` alone measures about 36k
+   (`snapshots/HoldfastHook.json`) and the reserve must keep 2x headroom over it plus the catch path. The first swap at
+   or after each boundary must therefore supply about 557k gas (`450k x 64/63 + 100k`); a swap with less reverts `InsufficientGasForBoundary` and nothing is skipped (T-20 fuzz).
+   Estimators and routers that simulate the call obtain this automatically; a caller with a fixed gas limit below it
+   fails once per period until someone supplies enough, or until a keeper settles (the pool is never bricked).
+7. **Storage.** `periodEnd`, `poolInitialized` and the four range ticks share one slot; `state` and `periodIndex` share
+   the slot after `Ownable2Step`'s pending owner. `FrozenQuantities` occupies slots 23-30 of the vault.
+8. **Reentrancy.** `seed` and `settlePeriod` are `nonReentrant` (OZ `ReentrancyGuardTransient`).
+9. **New library `PoolReader`** batches the freeze reads (17 slots, one `extsload(bytes32[])`) and is tested for
+   equality with `StateLibrary` on live state at every tick position relative to both ranges (ADR-027).
+**Consequences:** `SPEC.md §4.5, §5.1, §8`, `PARAMETERS.md`, `SECURITY.md T-20` and `ROADMAP.md M3` amended.
+
+## ADR-031 — Vault size: the M3 vault is at the limit, so a split is proposed before M4
+**Status:** Proposed (M3; needs human decision before M4 starts)
+**Context:** ADR-029 set ~20 kB after M4 as the trigger for a split proposal. M3 already reached 24,918 B against the
+24,576 B limit and `make build` failed. Only micro-trims got it back under (below), leaving a 14 B margin, so the
+trigger fired one milestone early. Lowering `optimizer_runs` to 1 saves only ~200 B, so tuning cannot help.
+**Measurements** (`forge build --skip test --skip script --sizes`, runtime bytes; each figure is what was removed when
+the function was stubbed, so overlaps are possible):
+
+| Piece | Bytes |
+|---|---|
+| `_oraclePrice` (inlined at three call sites) | ~3,500 |
+| `_closeAndOpen` (record build and store, 13-argument event, two hook calls) | ~2,800 |
+| `_freeze` (`PoolReader` slots, decode, 8-slot store) | ~2,600 |
+| Public struct getters (`params`, `policy`, `buckets`, `frozenQuantities`, `periodRecord`) | ~2,200 |
+| `_onSettle` | ~1,100 |
+| `_planSeed` | ~600 |
+| `_onSeed` | ~900 |
+
+Micro-trims applied in M3 (about -360 B): one shared `_now64()` instead of six checked casts; no `nonReentrant` on
+`seed` (a re-entrant `seed` already reverts `AlreadySeeded`, because `state` leaves `Uninitialized` first); unchecked
+narrowing in `_claim` (the PoolManager's `int128` deltas cannot overflow). No behaviour changed.
+**Projection:** M4 (grade, escrow, bond), M5 (waterfall wiring), M6 (epoch flows, degraded path), M7 (rebalance,
+keeper) and M8 (timelocks, guardian, sweep) will add roughly 15-20 kB on this layout, against 14 B of room.
+**Proposal** (three parts; the first is required, the other two are recommended):
+1. **`HoldfastSettlement`, a pure computation contract with no storage and no assets.** The vault reads storage,
+   `staticcall`s `settle(...)` with the frozen quantities, ledger, parameters and flow totals, receives the grade,
+   fee, cover, new ledger, outflow fractions and record fields, and applies them: writes storage, moves liquidity
+   inside its own unlock, emits the events. Grading, waterfall, epoch pricing and the record builder live there.
+   The vault stays the sole custodian (CLAUDE.md rule 2): the settlement contract holds no asset, no 6909 claim and
+   no state, cannot be called to move value, and a wrong answer from it can only be a wrong number the vault
+   re-checks with the accounting identity (`S + J + E == A`, I-02) before committing, so a bug there reverts the
+   settlement instead of moving value. It is deployed once, immutable, and its address is an immutable of the vault.
+   Alternative with the same effect and less surface: make the pure libraries `external` and link them (DELEGATECALL
+   into code that cannot touch storage). I recommend the separate contract because it keeps an explicit, auditable
+   trust boundary and works with plain `forge create`; the linked-library variant needs a library-address step in every
+   deploy script.
+2. **`HoldfastLens`, a view-only contract.** The vault exposes one `extsload(bytes32)`-style raw read (a few bytes)
+   and the lens decodes `params`, `policy`, `buckets`, `frozenQuantities`, `periodRecord`, `previewValuation` from raw
+   slots. This moves ~2.2 kB of ABI encoders (and every future view) out of the vault. `IHoldfastVault` keeps the
+   scalar views; the struct views move to `IHoldfastLens`.
+3. **Single oracle call site.** Route seed, freeze and settle through one non-inlined `_oraclePrice` (~2 kB saved).
+**Budget after the split:** vault <= 20 kB at the end of M8, re-measured at each milestone end.
+**Cost:** one extra deployed contract and an ABI-level struct hand-off per settlement (~10-20k gas). Tests: the
+settlement contract is unit-tested exactly like the libraries today (pure, fuzzed), and an invariant asserts the
+vault never applies an output that breaks I-02.
+**Decision needed:** approve, amend or reject before M4 starts. Until then M4 is blocked on size: any grading,
+escrow or bond code added to the current vault will not compile under the limit.
+
 ---
 
 ## Open questions
@@ -417,6 +501,7 @@ logic are still to come.
 | Q-2 | Reference pool on Sepolia for rebalance swaps | Deploy our own no-hook pool of the same mock pair with deep liquidity in the demo script |
 | Q-3 | Should bond accept token0 as well? | token1 only |
 | Q-4 | Per-period bond cover cap default | uncapped (`bondCoverCapBps = 10000`) |
+| Q-12 | After a price move beyond the benchmark's range its inventory is single-sided, so re-centring on the new oracle price adds no liquidity (a range containing the price needs both tokens) and the benchmark earns nothing in the next period (found by `test_settle_recentres...`). Grading then compares the vault with a benchmark that earned zero fees, which favours the curator. | Leave SPEC §8.8 as written (no swap, ever) and decide before M4 builds grading on `B`. Options: (a) accept and disclose; (b) let the re-centre place the range on the side of the price the inventory can fill, which breaks 'oracle-centred'; (c) fund the benchmark from `strategyIdle` pro-rata at re-centre, which mixes the two sides; (d) skip the performance fee for a period whose benchmark was undeployed. Recommendation: (d), as the least invasive and the most conservative for depositors. |
 
 
 Q-11 was resolved by ADR-029. Q-10 was resolved by ADR-027. Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.

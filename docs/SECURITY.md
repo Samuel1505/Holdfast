@@ -117,7 +117,7 @@ gas. The hook's fired flag is already set, so the freeze silently fails and the 
 the freeze moment, bypassing T-04.
 *Mitigation:* before the `try`, the hook requires `gasleft() >= BOUNDARY_GAS_LIMIT * 64 / 63 + BOUNDARY_GAS_RESERVE`
 and otherwise reverts `InsufficientGasForBoundary()` (ADR-023); `onBoundary` is budgeted below
-`BOUNDARY_GAS_LIMIT / 2` and its storage is never zeroed so its gas is stable. The revert depends only on the
+`BOUNDARY_GAS_LIMIT / 2` (the limit is sized from the measured worst case, ADR-030) and its storage is never deleted and is primed non-zero at seed, so its gas is bounded. The revert depends only on the
 caller's gas, never on vault or oracle state.
 *Test:* a first swap past the boundary with too little gas reverts; with enough gas the freeze happens and a vault
 that burns all forwarded gas still cannot fail the swap.

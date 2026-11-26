@@ -27,11 +27,12 @@ test/
 │   ├── MockERC20Decimals.sol    ← configurable decimals (6/8/18)
 │   ├── FeeOnTransferToken.sol   ← for T-19
 │   ├── ReentrantToken.sol       ← for T-14
-│   ├── RevertingVault.sol       ← for T-12
+│   ├── BoundaryStubs.sol        ← vault stub that reverts or burns gas (T-12, T-20); gas-hog and malformed oracles
 │   └── SwapHelper.sol           ← exact-in / exact-out swaps, price pushing to a target sqrtP
 ├── unit/
 │   ├── PriceMath.t.sol
 │   ├── PositionValuation.t.sol
+│   ├── PoolReader.t.sol         ← batched extsload reader equals StateLibrary on live pool state (ADR-027)
 │   ├── RangeLib.t.sol
 │   ├── Grading.t.sol
 │   ├── Waterfall.t.sol

@@ -51,18 +51,23 @@ what it deliberately leaves for later (bond, `curatorActive`/`curatorLiable` at 
 
 **Implements:** `SPEC.md §4.5, §5, §8.1–8.3, §8.8–8.10, §9.1`.
 
-- [ ] Hook `beforeSwap` boundary detection with try/catch + gas cap; `afterSwap` range tracking.
-- [ ] Vault `onBoundary` freeze (read-only, inside a trader's unlock).
-- [ ] `settlePeriod` skeleton: freeze-if-needed, price selection, spot guard, grade, benchmark re-centre,
-      redeploy, V0/B0, open next period, `PeriodRecord`.
-- [ ] `MockPriceOracle` and `IPriceOracle`.
-- [ ] `FrozenQuantities` storage never zeroed, seeded non-zero, validity by period index (ADR-023); `onBoundary`
-      ≤ 150k gas in steady state (ADR-027); freeze reads batched through one `extsload(bytes32[])` call with a
-      test that its slots and results equal `StateLibrary`'s; oracle read under `ORACLE_GAS_CAP` (30k, failure →
-      `frozenPrice = 0`); `BOUNDARY_GAS_LIMIT` = 2× measured gas and `BOUNDARY_GAS_RESERVE` sized from the
-      snapshot; test `onBoundary gas < BOUNDARY_GAS_LIMIT / 2`.
-- [ ] Hook gas guard `InsufficientGasForBoundary` (ADR-023); test `setPeriod` clears `boundaryFired` (ADR-017).
-- [ ] Tests: T-03, T-04, T-05, T-07, T-12, T-20; integration "MultiPeriodGap".
+Scope as built (ADR-030): everything except grading and the waterfall, which are M4 and M5.
+
+- [x] Hook `beforeSwap` boundary detection with try/catch + gas cap; `afterSwap` range tracking (M2).
+- [x] Vault `onBoundary` freeze (read-only, inside a trader's unlock), one batched `extsload` (`PoolReader`), tested
+      for equality with `StateLibrary` on live state.
+- [x] `settlePeriod` skeleton: freeze-if-needed, price selection, spot guard, benchmark re-centre, redeploy, V0/B0,
+      open next period, `PeriodRecord` (grade, fee, cover are zero until M4).
+- [x] `MockPriceOracle` and `IPriceOracle` (M2).
+- [x] `FrozenQuantities` primed non-zero at seed, validity by period index (ADR-023); `onBoundary` gas
+      `< BOUNDARY_GAS_LIMIT / 2` in the typical, post-fee-less and all-zero worst cases; `BOUNDARY_GAS_LIMIT` = 450,000,
+      `BOUNDARY_GAS_RESERVE` = 100,000 (ADR-030).
+- [x] Hook gas guard `InsufficientGasForBoundary` (ADR-023); `setPeriod` clears `boundaryFired` (ADR-017).
+- [x] Tests: T-03 (oracle-centred benchmark), T-04, T-05, T-07, T-12, T-20; integration `MultiPeriodGap`. T-03's
+      curator-parks-out-of-range half and the negative grade need rebalancing and grading (M7, M4).
+- [ ] Open: Q-12 (benchmark one-sided after a large move) to be decided before M4.
+- [ ] Open: ADR-031 (vault size, split proposal): the vault is 24,562 B of 24,576 B at the end of M3; M4 is blocked on
+      the decision.
 
 ## M4 — Escrow and bond
 

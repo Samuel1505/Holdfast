@@ -18,9 +18,9 @@
 | `benchmarkHalfWidthTicks` | uint24 | 120 (~±1.2%) | multiple of `tickSpacing`, > 0 | benchmark definition must never change |
 | `VAULT_SALT` | bytes32 | `1` | — | position identity |
 | `BENCHMARK_SALT` | bytes32 | `2` | — | position identity |
-| `BOUNDARY_GAS_LIMIT` (hook) | uint256 | 250,000 | constant, set to 2× measured `onBoundary` gas (M3, ADR-027) | swap-path grief bound |
+| `BOUNDARY_GAS_LIMIT` (hook) | uint256 | 450,000 | constant, 2× the measured worst-case `onBoundary` gas of about 220k (M3, ADR-027, ADR-030) | swap-path grief bound |
 | `ORACLE_GAS_CAP` (vault) | uint256 | 30,000 | constant, gas forwarded to the oracle read inside `onBoundary` (ADR-027) | failure → `frozenPrice = 0` |
-| `BOUNDARY_GAS_RESERVE` (hook) | uint256 | 50,000 | constant, sized in M3 | gas kept for the rest of the swap after the boundary call (ADR-023) |
+| `BOUNDARY_GAS_RESERVE` (hook) | uint256 | 100,000 | constant, 2× headroom over the measured `afterSwap` gas of about 36k (M3, ADR-030) | gas kept for the rest of the swap after the boundary call (ADR-023) |
 | `minRequestQuote` | uint256 | 1 × 10^dec1 (1 quote token) | constructor arg | bounds rounding-farming (T-15) |
 | `minBenchmarkLiquidity` | uint128 | set from token decimals | constructor arg | keeps benchmark fee accrual above rounding noise |
 
