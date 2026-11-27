@@ -295,6 +295,8 @@ struct VaultConfig {
     uint256 minRequestQuote;
     // v4 liquidity units; non-zero
     uint128 minBenchmarkLiquidity;
+    // the reference pool of the benchmark re-centre swap (ADR-032); `tickSpacing == 0` means none until M8's timelocked change
+    ReferencePool referencePool;
 }
 
 /// @notice The claim ledger as of the last settlement (SPEC.md §9, ARCHITECTURE.md §3). All quote units.
@@ -330,25 +332,83 @@ struct LedgerBuckets {
     uint256 bond1;
 }
 
-/// @notice Everything `HoldfastSettlement.buildRecord` needs to assemble the immutable record of a period
-///         (SPEC.md §9.1). `V1` and `B1` are valued here, from the frozen quantities at `sqrtPriceX96`.
-struct RecordInput {
-    uint64 periodIndex;
-    // unix seconds
-    uint64 periodStart;
-    // unix seconds
-    uint64 settledAt;
-    // `curatorLiable` captured at period open
-    bool curatorLiable;
-    bool degraded;
+/// @notice Inputs of `HoldfastSettlement.grade`: the frozen quantities, the settlement price and the claim ledger as it
+///         stood during the period (SPEC.md §8.3, ACCOUNTING.md §4-§6).
+struct GradeInput {
+    FrozenQuantities frozen;
     // P, the settlement price
     uint160 sqrtPriceX96;
-    // the ledger as it stood when the period ran (S0, J0, E0, V0, B0)
+    // S0, J0, E_prev, V0, B0
     LedgerState ledger;
-    FrozenQuantities frozen;
-    // seconds in range during the period
+    // `curatorLiable` captured at period open
+    bool liable;
+    // false when the curator changed during the period: no fee is earned, but a loss still counts (ADR-033)
+    bool feeEligible;
+    // bond in raw token1 units (1 quote unit per unit)
+    uint256 bond1;
+    uint16 performanceFeeBps;
+    uint16 bondCoverCapBps;
+    // the period being closed, for its record (SPEC.md §9.1)
+    uint64 periodIndex;
+    uint64 periodStart;
+    uint64 settledAt;
     uint64 inRangeSeconds;
     uint32 rebalanceCount;
+}
+
+/// @notice The skill result of a period (ACCOUNTING.md §4-§6.2): the record of the period as far as grading knows it, and
+///         what the settlement needs next.
+struct GradeResult {
+    // the period's record with `V1`, `B1`, grade, fee and covers filled in; `stableQuote`, `activeQuote` and `escrowQuote`
+    // (the ledger after settlement) are left zero for the vault to fill
+    PeriodRecord record;
+    // E_vest = E_prev - coverEscrow: previous escrow that vests this settlement
+    uint256 vestQuote;
+    // A1 = V1 + B1
+    uint256 a1Quote;
+    // D1 = A1 + coverBond - E_new - E_vest, saturating at zero: the depositors' pool (ACCOUNTING.md §6.2)
+    uint256 d1Quote;
+    // f = E_vest / (A1 + coverBond), 1e18 = whole pool, rounded down (ACCOUNTING.md §8.3)
+    uint256 outflowFractionE18;
+}
+
+/// @notice Why the benchmark's inventory swap was not (fully) made (ADR-032). `None` means it ran.
+enum SwapSkipReason {
+    None,
+    NoReferencePool,
+    ReferenceDeviation,
+    PriceLimitReached,
+    NothingToSwap,
+    SwapFailed
+}
+
+/// @notice Inputs of `HoldfastSettlement.planBenchmarkSwap` (ADR-032).
+struct BenchSwapInput {
+    // P, the settlement price
+    uint160 sqrtPriceX96;
+    // the new benchmark range
+    int24 lower;
+    int24 upper;
+    // benchmark idle balances after its liquidity was removed
+    uint256 idle0;
+    uint256 idle1;
+    // the reference pool's current price, 0 if there is no usable reference pool
+    uint160 refSpotSqrtPriceX96;
+    // the reference pool's LP fee, hundredths of a bip
+    uint24 refFee;
+    uint16 maxOracleDeviationBps;
+    uint16 maxSwapSlippageBps;
+}
+
+/// @notice The deterministic inventory swap of the benchmark re-centre (ADR-032).
+struct BenchSwapPlan {
+    SwapSkipReason skip;
+    // true = sell token0 for token1
+    bool zeroForOne;
+    // raw units of the input token
+    uint256 amountIn;
+    // price limit that keeps `amountOut >= oracleMinOut` by construction
+    uint160 sqrtPriceLimitX96;
 }
 
 /// @notice Everything the seed unlock needs, computed before the unlock so the callback does no pricing
@@ -395,4 +455,37 @@ struct SeedInput {
     uint16 maxOracleDeviationBps;
     uint256 minRequestQuote;
     uint128 minBenchmarkLiquidity;
+}
+
+/// @notice Curator seat state, one storage slot (ADR-033).
+struct CuratorState {
+    // the curator when the running period opened: holds its liability and earns its fee
+    address periodCurator;
+    // `curatorActive`: not retired and bond at or above `ceil(minBondBps x A)` as of the last settlement
+    bool active;
+    // `retire()` was called by the current curator
+    bool retired;
+    // `curatorLiable` of the running period, captured at its open
+    bool liable;
+    // unix seconds of the last curator or keeper rebalance (M7)
+    uint64 lastRebalanceAt;
+}
+
+/// @notice A pending bond withdrawal (ADR-033); two storage slots.
+struct BondWithdrawal {
+    // the account that requested it and may execute it
+    address to;
+    // period index from which it may execute
+    uint64 readyPeriodIndex;
+    // raw token1 units requested, 0 if none
+    uint128 amount1;
+}
+
+/// @notice A reference pool's identity apart from its currencies, which are the curated pool's (ADR-032); one slot.
+struct ReferencePool {
+    address hooks;
+    // hundredths of a bip
+    uint24 fee;
+    // ticks; 0 means "not set"
+    int24 tickSpacing;
 }

@@ -39,6 +39,8 @@ test/
 │   ├── EpochMath.t.sol
 │   ├── BpsMath.t.sol
 │   ├── AccountingExamples.t.sol ← ACCOUNTING §11 examples 1–6, verbatim numbers
+│   ├── HoldfastSettlement.t.sol ← the engine: Examples 1–3 verbatim through `grade`, guards, benchmark swap plan, reconcile
+│   ├── HoldfastLens.t.sol       ← every decoded field against the compiler's own packing; slots pinned to the vault
 │   ├── HoldfastHook.t.sol       ← permissions, gating, binding, range tracking (with mocked PM where needed);
 │   │                               `test_setPeriod_clearsBoundaryFired` (ADR-017); `test_beforeSwap_firesOncePerPeriod`;
 │   │                               `test_onBoundary_gasBelowHalfLimit` (ADR-023)
@@ -50,8 +52,8 @@ test/
 │   ├── KeeperRebalance.t.sol    ← out-of-range delay, passive mode
 │   ├── Settlement.t.sol         ← each step of SPEC §8 asserted in isolation and combined
 │   ├── Tranches.t.sol           ← waterfall through real settlements; min junior ratio fills/refunds
-│   ├── Bond.t.sol               ← post, cover, delayed withdraw, retire, replace
-│   ├── Escrow.t.sol             ← accrue, claw, vest, claim
+│   ├── Bond.t.sol               ← post, cover, delayed withdraw, retire, replace (Example 1 through real settlements)
+│   ├── Escrow.t.sol             ← accrue, claw, vest, claim (Examples 2 and 3 through real settlements)
 │   ├── Degraded.t.sol           ← oracle outage path
 │   └── MultiPeriodGap.t.sol     ← several periods without swaps or settlement
 ├── invariant/

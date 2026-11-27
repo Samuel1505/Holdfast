@@ -5,14 +5,20 @@ import {Test} from "forge-std/Test.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
 import {HoldfastLens} from "src/HoldfastLens.sol";
 import {IExtsload} from "src/interfaces/IExtsload.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {
+    BondInfo,
+    BondWithdrawal,
+    CuratorInfo,
     CuratorPolicy,
+    CuratorState,
     FrozenPosition,
     FrozenQuantities,
     LedgerBuckets,
     PairAmounts,
     Params,
-    PeriodRecord
+    PeriodRecord,
+    ReferencePool
 } from "src/types/HoldfastTypes.sol";
 import {HoldfastFixture} from "../utils/HoldfastFixture.sol";
 
@@ -33,9 +39,49 @@ contract LayoutMirror is IExtsload {
     CuratorPolicy private policy_; // 22
     FrozenQuantities private frozen_; // 23..30
     mapping(uint64 => PeriodRecord) private records_; // 31
+    CuratorState private cs_; // 32
+    BondWithdrawal private bw_; // 33..34
+    ReferencePool private ref_; // 35
+    uint256 private requiredBond_; // 36
 
     address public token0 = address(0xA0);
     address public token1 = address(0xA1);
+
+    function setCurator(
+        address c
+    ) external {
+        _s5 = uint256(uint160(c));
+    }
+
+    function setEscrow(
+        uint256 e
+    ) external {
+        _ledger[2] = e;
+    }
+
+    function setCuratorState(
+        CuratorState memory c
+    ) external {
+        cs_ = c;
+    }
+
+    function setBondWithdrawal(
+        BondWithdrawal memory w
+    ) external {
+        bw_ = w;
+    }
+
+    function setReference(
+        ReferencePool memory r
+    ) external {
+        ref_ = r;
+    }
+
+    function setRequiredBond(
+        uint256 r
+    ) external {
+        requiredBond_ = r;
+    }
 
     function setBuckets(
         LedgerBuckets memory b
@@ -66,14 +112,6 @@ contract LayoutMirror is IExtsload {
         PeriodRecord memory r
     ) external {
         records_[i] = r;
-    }
-
-    function extsload(
-        bytes32 slot
-    ) external view returns (bytes32 value) {
-        assembly ("memory-safe") {
-            value := sload(slot)
-        }
     }
 
     function extsload(
@@ -213,6 +251,71 @@ contract HoldfastLensLayoutTest is Test {
         assertEq(lens.periodRecord(8).periodIndex, 0, "another index is untouched");
     }
 
+    function test_bondInfo_everyFieldDecoded() public {
+        LedgerBuckets memory b;
+        b.bond1 = 81;
+        mirror.setBuckets(b);
+        mirror.setBondWithdrawal(
+            BondWithdrawal({to: address(0xCAFE), readyPeriodIndex: 0x0102030405060708, amount1: 0x0a0b0c0d0e0f1011})
+        );
+        mirror.setRequiredBond(99);
+        BondInfo memory got = lens.bondInfo();
+        assertEq(got.bond1, 81);
+        assertEq(got.pendingWithdrawal1, 0x0a0b0c0d0e0f1011);
+        assertEq(got.withdrawalReadyPeriodIndex, 0x0102030405060708);
+        assertEq(got.requiredBond1, 99);
+    }
+
+    function test_curatorInfo_everyFieldDecoded() public {
+        mirror.setCurator(address(0xC0FFEE));
+        mirror.setCuratorState(
+            CuratorState({
+                periodCurator: address(0xBEEF),
+                active: true,
+                retired: true,
+                liable: true,
+                lastRebalanceAt: 0x0102030405060708
+            })
+        );
+        LedgerBuckets memory b;
+        b.curatorPayable = PairAmounts(61, 62);
+        mirror.setBuckets(b);
+        mirror.setEscrow(51);
+        CuratorInfo memory c = lens.curatorInfo();
+        assertEq(c.curator, address(0xC0FFEE));
+        assertTrue(c.active);
+        assertTrue(c.retired);
+        assertTrue(c.liableThisPeriod);
+        assertEq(c.lastRebalanceAt, 0x0102030405060708);
+        assertEq(c.payable0, 61);
+        assertEq(c.payable1, 62);
+        assertEq(c.escrowQuote, 51);
+    }
+
+    function test_curatorInfo_flagsAreIndependent() public {
+        mirror.setCurator(address(0xC0FFEE));
+        mirror.setCuratorState(
+            CuratorState({
+                periodCurator: address(0xBEEF), active: false, retired: true, liable: false, lastRebalanceAt: 0
+            })
+        );
+        CuratorInfo memory c = lens.curatorInfo();
+        assertFalse(c.active);
+        assertTrue(c.retired);
+        assertFalse(c.liableThisPeriod);
+    }
+
+    function test_referencePoolKey_decodedAndEmptyWhenUnset() public {
+        assertEq(lens.referencePoolKey().tickSpacing, 0);
+        mirror.setReference(ReferencePool({hooks: address(0xABCD), fee: 0x0a0b0c, tickSpacing: 10}));
+        PoolKey memory k = lens.referencePoolKey();
+        assertEq(address(k.hooks), address(0xABCD));
+        assertEq(k.fee, 0x0a0b0c);
+        assertEq(k.tickSpacing, 10);
+        assertEq(Currency.unwrap(k.currency0), address(0xA0));
+        assertEq(Currency.unwrap(k.currency1), address(0xA1));
+    }
+
     function test_constructor_zeroVault_reverts() public {
         vm.expectRevert(HoldfastLens.ZeroVault.selector);
         new HoldfastLens(address(0));
@@ -270,6 +373,17 @@ contract HoldfastLensVaultTest is HoldfastFixture {
         assertEq(f.frozenAt, uint64(block.timestamp), "frozen slot: time");
         assertGt(f.vault.liquidity, 0, "frozen slot: vault liquidity");
         assertGt(f.bench.liquidity, 0, "frozen slot: bench liquidity");
+
+        // The M4 slots: bond, requirement, curator state and (unset) reference pool read from the real vault.
+        assertApproxEqAbs(
+            lens.bondInfo().requiredBond1,
+            64.2e18,
+            1e18,
+            "requirement slot: 3.21% (this test's minBondBps) of about 2000"
+        );
+        assertEq(lens.curatorInfo().curator, curator, "curator slot");
+        assertFalse(lens.curatorInfo().active, "no bond posted, so the seat is inactive");
+        assertEq(lens.referencePoolKey().tickSpacing, 0, "reference pool slot (none configured)");
 
         // Buckets: every currency's buckets sum to the PoolManager balance (I-01).
         _assertLedgerReconciles();

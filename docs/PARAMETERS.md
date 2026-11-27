@@ -20,10 +20,12 @@
 | `BENCHMARK_SALT` | bytes32 | `2` | — | position identity |
 | `settlement` | address | deployed first | non-zero contract; stateless engine; no setter (ADR-031a) | the audited computation the vault trusts for numbers, never for custody |
 | `BOUNDARY_GAS_LIMIT` (hook) | uint256 | 450,000 | constant, 2× the measured worst-case `onBoundary` gas of about 220k (M3, ADR-030; supersedes ADR-027's 150k target and steady-state sizing) | swap-path grief bound |
+| `REFERENCE_SWAP_GAS_CAP` (vault) | uint256 | 1,000,000 | constant, gas forwarded to the benchmark inventory swap on the reference pool inside the settle unlock (ADR-033); failure → `BenchmarkSwapSkipped(SwapFailed)` | a hostile reference-pool hook cannot block settlement (rule 3) |
 | `ORACLE_GAS_CAP` (vault) | uint256 | 30,000 | constant, gas forwarded to the oracle read inside `onBoundary` (ADR-027) | failure → `frozenPrice = 0` |
 | `BOUNDARY_GAS_RESERVE` (hook) | uint256 | 100,000 | constant, 2× headroom over the measured `afterSwap` gas of about 36k (M3, ADR-030; supersedes ADR-023's 50,000) | gas kept for the rest of the swap after the boundary call (ADR-023) |
 | `minRequestQuote` | uint256 | 1 × 10^dec1 (1 quote token) | constructor arg | bounds rounding-farming (T-15) |
 | `minBenchmarkLiquidity` | uint128 | set from token decimals | constructor arg | keeps benchmark fee accrual above rounding noise |
+| `referencePool` | `(hooks, fee, tickSpacing)` | the deployed no-hook pool, fee 500, spacing 10 | constructor arg until M8's timelocked change; its currencies are the curated pool's | where the benchmark inventory swap and (M7) rebalance swaps trade; none = the swap is skipped |
 
 ---
 
@@ -61,7 +63,7 @@ parameters and the default policy at vault construction (ADR-028).
 | Action | Delay | Constraint |
 |---|---|---|
 | `queueOracle(newOracle)` → `applyOracle()` | `max(paramDelay, 2 × periodLength)` | new oracle must return a fresh price within deviation of the old one at apply time |
-| `queueReferencePool(key)` → `applyReferencePool()` | `paramDelay` | same currencies; hooks may be any but MUST NOT be `HoldfastHook`; used by the benchmark re-centre swap (ADR-032, from M4) and by rebalances (M7) |
+| `queueReferencePool(key)` → `applyReferencePool()` | `paramDelay` | same currencies; hooks may be any but MUST NOT be `HoldfastHook`. Built in M8. Until then the reference pool is the constructor argument `VaultConfig.referencePool` (validated at construction: static fee below 100%, a hook other than ours; none if `tickSpacing == 0`), used by the benchmark re-centre swap (ADR-032, ADR-033) and later by rebalances (M7) |
 | `initialize(sqrtPriceX96)` | none | once; initializes the curated pool |
 | `seed(amount0, amount1)` | none | once, after `initialize` and the bond, before any user deposit; mints ActiveLP to the owner and opens period 0 (`SPEC.md §5.2`, `DEPLOYMENT.md §5`) |
 | `setGuardian(addr)` | none | — |
@@ -89,7 +91,7 @@ parameters and the default policy at vault construction (ADR-028).
 | `postBond(amount)` | token1 only |
 | `requestBondWithdrawal(amount)` / `executeBondWithdrawal()` | `SPEC.md §7.5` |
 | `retire()` | immediate inactive for future periods; current period liability kept |
-| `claimCuratorFees()` | vested only |
+| `claimCuratorFees()` | the caller's own vested balance only; no recipient parameter (ADR-033) |
 
 ---
 

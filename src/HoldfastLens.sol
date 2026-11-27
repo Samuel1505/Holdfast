@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {FullMath} from "v4-core/src/libraries/FullMath.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {IExtsload} from "./interfaces/IExtsload.sol";
 import {IHoldfastLens} from "./interfaces/IHoldfastLens.sol";
 import {
+    BondInfo,
+    CuratorInfo,
     CuratorPolicy,
     FrozenPosition,
     FrozenQuantities,
@@ -48,6 +53,18 @@ contract HoldfastLens is IHoldfastLens {
     uint256 private constant SLOT_FROZEN = 23;
     /// @dev Slot of `mapping(uint64 => PeriodRecord) _records` (14 slots per record).
     uint256 private constant SLOT_RECORDS = 31;
+    /// @dev Slot of `LedgerState _ledger` (5 slots: S, J, E, V0, B0).
+    uint256 private constant SLOT_LEDGER = 14;
+    /// @dev Slot of `address curator` (ADR-033: the current curator; `CuratorState` holds the period's).
+    uint256 private constant SLOT_CURATOR = 5;
+    /// @dev Slot of `CuratorState _cs`.
+    uint256 private constant SLOT_CURATOR_STATE = 32;
+    /// @dev First slot of `BondWithdrawal _bw` (2 slots).
+    uint256 private constant SLOT_BOND_WITHDRAWAL = 33;
+    /// @dev Slot of `uint256 _requiredBond1`.
+    uint256 private constant SLOT_REQUIRED_BOND = 36;
+    /// @dev Slot of `ReferencePool _ref`.
+    uint256 private constant SLOT_REFERENCE = 35;
 
     /// @param vault_ The vault to read.
     constructor(
@@ -102,7 +119,7 @@ contract HoldfastLens is IHoldfastLens {
 
     /// @inheritdoc IHoldfastLens
     function policy() external view returns (CuratorPolicy memory p) {
-        bytes32 w = VAULT.extsload(bytes32(SLOT_POLICY));
+        bytes32 w = _slot(bytes32(SLOT_POLICY));
         // forge-lint: disable-start(unsafe-typecast)
         p.minWidthTicks = uint24(_f(w, 0, 3));
         p.maxWidthTicks = uint24(_f(w, 3, 3));
@@ -123,6 +140,46 @@ contract HoldfastLens is IHoldfastLens {
         b.curatorPayable = _pair(w[5]);
         b.refund = _pair(w[6]);
         b.bond1 = uint256(w[7]);
+    }
+
+    /// @inheritdoc IHoldfastLens
+    function bondInfo() external view returns (BondInfo memory b) {
+        bytes32[] memory w = VAULT.extsload(bytes32(SLOT_BUCKETS + 7), 1);
+        b.bond1 = uint256(w[0]);
+        bytes32 w0 = _slot(bytes32(SLOT_BOND_WITHDRAWAL));
+        // forge-lint: disable-next-line(unsafe-typecast)
+        b.withdrawalReadyPeriodIndex = uint64(_f(w0, 20, 8));
+        b.pendingWithdrawal1 = _f(_slot(bytes32(SLOT_BOND_WITHDRAWAL + 1)), 0, 16);
+        b.requiredBond1 = uint256(_slot(bytes32(SLOT_REQUIRED_BOND)));
+    }
+
+    /// @inheritdoc IHoldfastLens
+    function curatorInfo() external view returns (CuratorInfo memory c) {
+        c.curator = address(uint160(uint256(_slot(bytes32(SLOT_CURATOR)))));
+        bytes32 cs = _slot(bytes32(SLOT_CURATOR_STATE));
+        c.active = _f(cs, 20, 1) != 0;
+        c.retired = _f(cs, 21, 1) != 0;
+        c.liableThisPeriod = _f(cs, 22, 1) != 0;
+        // forge-lint: disable-next-line(unsafe-typecast)
+        c.lastRebalanceAt = uint64(_f(cs, 23, 8));
+        PairAmounts memory p = _pair(_slot(bytes32(SLOT_BUCKETS + 5))); // curatorPayable: the curator's own balance
+        c.payable0 = p.amount0;
+        c.payable1 = p.amount1;
+        c.escrowQuote = uint256(_slot(bytes32(SLOT_LEDGER + 2)));
+    }
+
+    /// @inheritdoc IHoldfastLens
+    function referencePoolKey() external view returns (PoolKey memory k) {
+        bytes32 w = _slot(bytes32(SLOT_REFERENCE));
+        // forge-lint: disable-start(unsafe-typecast)
+        int24 spacing = int24(uint24(_f(w, 23, 3)));
+        if (spacing == 0) return k;
+        k.currency0 = Currency.wrap(TOKEN0);
+        k.currency1 = Currency.wrap(TOKEN1);
+        k.hooks = IHooks(address(uint160(_f(w, 0, 20))));
+        k.fee = uint24(_f(w, 20, 3));
+        k.tickSpacing = spacing;
+        // forge-lint: disable-end(unsafe-typecast)
     }
 
     /// @inheritdoc IHoldfastLens
@@ -167,6 +224,13 @@ contract HoldfastLens is IHoldfastLens {
         r.inRangeSeconds = uint64(_f(w[13], 0, 8));
         r.rebalanceCount = uint32(_f(w[13], 8, 4));
         // forge-lint: disable-end(unsafe-typecast)
+    }
+
+    /// @dev One slot of the vault, through the bulk read.
+    function _slot(
+        bytes32 slot
+    ) private view returns (bytes32) {
+        return VAULT.extsload(slot, 1)[0];
     }
 
     /// @dev `size` bytes of `word` starting `offset` bytes from its low end (Solidity's packing order).

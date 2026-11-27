@@ -283,6 +283,19 @@ interface IHoldfastVault {
     /// @param referencePoolId Id of the new reference pool.
     event ReferencePoolApplied(PoolId indexed referencePoolId);
 
+    /// @notice The benchmark's inventory was balanced for its new range by a swap on the reference pool (ADR-032).
+    /// @param periodIndex The period just settled.
+    /// @param zeroForOne True if token0 was sold.
+    /// @param amountIn Raw units of the token sold.
+    /// @param amountOut Raw units of the token bought.
+    event BenchmarkSwapped(uint64 indexed periodIndex, bool zeroForOne, uint256 amountIn, uint256 amountOut);
+
+    /// @notice The benchmark's inventory swap was skipped (ADR-032); the benchmark stays as unbalanced as it was.
+    /// @param periodIndex The period just settled.
+    /// @param reason A `SwapSkipReason`: 1 no reference pool, 2 reference price too far from the oracle, 3 price limit
+    ///        already passed or nothing filled, 4 nothing to swap, 5 the swap failed.
+    event BenchmarkSwapSkipped(uint64 indexed periodIndex, uint8 reason);
+
     /// @notice The guardian address was set.
     /// @param oldGuardian Previous guardian.
     /// @param newGuardian New guardian.
@@ -501,6 +514,10 @@ interface IHoldfastVault {
 
     // ─── Errors: settlement ───────────────────────────────────────────────────────────────────────
 
+    /// @notice The engine's reconciled `S + J + E` differs from the vault's own valuation of its live assets, so nothing
+    ///         was written (ADR-031a).
+    error SettlementIdentityViolated();
+
     /// @notice `settlePeriod` was called before `periodEnd`.
     /// @param periodEnd The running period's end, unix seconds.
     error PeriodNotEnded(uint256 periodEnd);
@@ -533,6 +550,9 @@ interface IHoldfastVault {
 
     /// @notice The curator is still active, so it cannot be replaced.
     error CuratorStillActive();
+
+    /// @notice The curator still has escrow or vested fees, so it cannot be replaced yet (ADR-033).
+    error CuratorFeesOutstanding();
 
     /// @notice There is no unaccounted balance to sweep.
     /// @param currency The currency.
@@ -825,9 +845,6 @@ interface IHoldfastVault {
 
     /// @notice The current price oracle.
     function oracle() external view returns (address);
-
-    /// @notice The configured reference pool, or an empty key if none.
-    function referencePoolKey() external view returns (PoolKey memory);
 
     /// @notice The guardian address.
     function guardian() external view returns (address);

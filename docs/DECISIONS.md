@@ -528,7 +528,8 @@ back under the size limit before M4. The review accepted it with the changes bel
 vault, lens), `CLAUDE.md §5` and `ROADMAP.md` amended. ADR-029's trigger is satisfied and its item 4 is superseded.
 
 ## ADR-032 — Benchmark re-centre may swap, deterministically and oracle-bounded (resolves Q-12)
-**Status:** Accepted (M3 review)
+**Status:** Accepted (M3 review). Decision 6 (pulling the reference-pool timelock forward into M4) is superseded by ADR-033
+decision 9: the reference pool is a constructor argument in M4 and its timelocked change stays in M8.
 **Context:** Q-12. After a price move beyond the benchmark's range its inventory is single-sided (all token1 after a
 rise, all token0 after a fall). A range centred on the new oracle price needs both tokens, so with "no swap, ever"
 (SPEC.md §8.8 as written) the re-centre deploys no liquidity and the benchmark earns nothing in the next period. Grading
@@ -570,6 +571,90 @@ costs honest curators their fee for a period in which the benchmark, not they, f
    across three consecutive periods, one of them a partial reversal.
 **Consequences:** `SPEC.md §8.8`, `ACCOUNTING.md §3.3`, `SECURITY.md` (T-21), `ARCHITECTURE.md §5.5`, `ROADMAP.md M4`
 amended. Q-12 closed. Q-13 (below) records the same latent issue for `keeperRebalance`.
+
+## ADR-033 — M4 scope, and the bond, escrow and curator semantics the spec left open
+**Status:** Accepted (M4; restrictive defaults chosen where the documents were silent; review at the M4 sign-off)
+**Context:** M4 implements `SPEC.md §7.5-§7.7, §8.3` and `ACCOUNTING.md §4-§6.1`. Replacement and retirement raise
+questions of ownership the documents do not answer (who owns the bond, who is owed a fee earned by a curator who has since
+been replaced), two edge cases can brick a settlement if left alone, and the vault outgrew its size limit while M4 was
+written (see decision 11).
+**Decision:**
+1. **Scope.** Grade, performance fee, skill-loss cover, escrow accrue / claw / vest, bond post / cover / delayed withdrawal,
+   `retire`, `replaceCurator`, `curatorActive` and `curatorLiable`, `claimCuratorFees`, and the benchmark inventory swap
+   (ADR-032). All computation is in `HoldfastSettlement` or an existing library; the vault reads, calls, applies and
+   re-checks (ADR-031a).
+2. **The waterfall is M5, so `S` is unchanged.** After M4, a settlement leaves `S` as it was and sets
+   `J = A_live - S - E_new` through the reconciliation of `ACCOUNTING.md §9.2`. `S + J + E == A_live` therefore holds exactly
+   (I-02) from M4 on, no coupon is paid, and a loss is absorbed by `J` and, past `J`, by `S` (the reconcile's shortfall
+   branch, `RoundingShortfall`). `GradeResult.d1Quote` is computed and tested now and consumed by M5.
+3. **Outflows are only the vesting escrow.** `O = E_vest`; M6 adds withdrawals to the same `outflowFractionE18` path.
+   The tokens that leave (`f` of each position's liquidity, `f` of each idle bucket, after the fees are collected) go to the
+   `curatorPayable` bucket in kind, per `ACCOUNTING.md §8.3`.
+4. **The bond belongs to the seat, not to an address.** `postBond` is open to anyone. A pending withdrawal records its
+   recipient (the curator who requested it); that recipient, not the current curator, may call `executeBondWithdrawal`, so
+   a replaced curator who asked before being replaced can still collect (SPEC §7.7). Bond that was not requested stays with
+   the vault for the successor.
+5. **Execution pays what remains, never more, and never strands the request.** The payout is
+   `min(pending, bond1)` and, unless the curator is retired, at most `bond1 - requiredBond` where
+   `requiredBond = ceil(minBondBps x A)` at the last settlement (stored at every settlement and at the seed). The request
+   is cleared by execution; any part not paid lapses. A loss in the delay is therefore deducted first (SPEC §7.5) and the
+   curator cannot dip below the minimum.
+6. **Fees belong to the seat's current curator, and the seat must be clear before it changes hands.** `periodCurator` (the
+   curator at period open) and `curatorLiable` are captured at every period open. A curator replaced mid-period earns no fee
+   for that period (`feeEligible = false`), though a loss still counts against the bond. `replaceCurator` additionally
+   requires `E == 0` and an empty `curatorPayable` (`CuratorFeesOutstanding`): escrow vests at the next settlement of an
+   inactive curator, and `claimCuratorFees` is callable by anyone and always pays `curator`, so the owner (or a keeper) can
+   flush the balance. Thus no fee can ever pass to a successor, with no per-owner ledger.
+7. **`curatorActive`** is `!retired && bond1 >= requiredBond`, evaluated at `seed` and after every settlement (with the bond
+   after any cover). `retire()` sets it false at once and keeps the running period's liability. `replaceCurator` requires
+   `!curatorActive`, clears `retired` for the new curator and leaves `curatorActive` false until the next settlement.
+8. **Two non-reverting edge cases in `HoldfastSettlement.grade`.** The new escrow is capped at what remains of the pool
+   after the vesting escrow and the bond cover (`A1 + coverBond - E_vest`), and `D1` saturates at zero. Without them a crash
+   with a large outstanding escrow would make the identity unsatisfiable or underflow and block the settlement
+   (CLAUDE.md rule 3).
+9. **The reference-pool swap is non-blocking, and the reference pool is a constructor argument in M4.** The swap runs under
+   `REFERENCE_SWAP_GAS_CAP` (1,000,000 gas) inside a `try`, so a reverting or gas-burning hook on the reference pool cannot
+   stop a settlement; the failure is `BenchmarkSwapSkipped(SwapFailed)`. The pool's identity (hook, fee, tick spacing; its
+   currencies are the curated pool's) is `VaultConfig.referencePool`, validated at construction (static fee below 100%, a hook
+   other than ours); `tickSpacing == 0` means none and the swap is skipped. **This supersedes ADR-032 decision 6:**
+   `queueReferencePool` / `applyReferencePool` are not built in M4 (they did not fit under the size limit) and remain M8, where
+   `ROADMAP.md` placed them, so the reference pool cannot be changed until then.
+10. **Interfaces.** The struct views (`params`, `policy`, `buckets`, `frozenQuantities`, `periodRecord`, `bondInfo`,
+    `curatorInfo`, `referencePoolKey`, `accountedBalance`) are served by `HoldfastLens` (ADR-031a). The vault's raw read is
+    the bulk `extsload(startSlot, n)` only. New errors: `SettlementIdentityViolated`, `CuratorFeesOutstanding`. New events:
+    `BenchmarkSwapped`, `BenchmarkSwapSkipped`.
+11. **Size, measured at the end of M4 (`forge build --sizes`).** Offloading everything pure to the engine
+    (`planSeed`, `planSettle`, `grade`, `planBenchmarkSwap`, `planOutflow`, `liquidityFor`, `values`, `reconcile`), looping the
+    duplicated `PoolReader` decode and the two redeploys through single copies, making the position salts immutable so the
+    position-modifying code is not cloned per literal, and packing the frozen words directly took the vault from 29,951 B to
+    24,467 B: **109 B below the 24,576 B limit and well above the 20 kB target**. The engine is 9.4 kB and the lens 6.5 kB.
+    Epoch flows, rebalancing and the timelocked configuration (M6-M8) cannot fit in this contract; ADR-034 (proposed, below)
+    must be decided before M5 starts.
+**Consequences:** `SPEC.md §7.5-§7.7, §8`, `PARAMETERS.md §1, §3, §5`, `ACCOUNTING.md §5-§6.1`, `SECURITY.md` T-10/T-11/T-21,
+`DEPLOYMENT.md`, `TESTING.md`, `ROADMAP.md` amended. Open for review: the choices in 4 to 6 are mine where the spec was silent.
+
+## ADR-034 — Vault size after M4: a further split is needed before M5 (proposed)
+**Status:** Proposed (M4; needs a human decision before M5 starts)
+**Context:** ADR-031a's split took the vault to 20,459 B. M4, with all of its pure logic in the engine, brought it to 24,467 B
+(+4.0 kB), and the engine hand-offs are not the cost: each external call site, each struct that crosses the boundary, each
+event and each custom error costs 100-400 B of ABI code in the vault. Measured by stubbing, at the 29.3 kB intermediate
+point: the five bond and curator functions 2.0 kB, the benchmark swap 1.25 kB, `PoolReader` 2.1 kB, the record and grade
+hand-offs 1.8 kB. M5 adds the waterfall wiring and two ERC-20 mints, M6 six user functions with per-epoch mappings, the
+degraded path and the inflow/outflow accounting, M7 `rebalance`, `keeperRebalance` and policy, M8 the timelocks, pause and
+sweep. Conservatively that is 12-16 kB more.
+**Options** (none is adopted here):
+1. **A stateful, non-custodial `HoldfastCuratorBook`** holding the bond, curator, escrow-payable and reference-pool state
+   machines; the vault keeps custody and calls it with the amounts it moves. Moves about 3-4 kB and the M7/M8 admin surface.
+   Cost: a second stateful contract and a reentrancy and consistency story between the two.
+2. **Delegatecall modules** (an immutable module contract executed in the vault's storage context) for the admin and flow
+   surfaces. Moves the most code and keeps one storage, but the module runs with the vault's authority, which ADR-031a's
+   trust boundary (a contract with no state and no assets) deliberately avoids, and it needs an audit of the dispatch.
+3. **Make the engine a view contract** that reads the vault's storage and the PoolManager itself (the lens pattern), removing
+   most struct marshalling and `PoolReader` from the vault. Cost: the vault's independent valuation (ADR-031a decision 2) is
+   no longer independent, and the freeze, which runs inside a swap, has about 5 kB of gas margin under `BOUNDARY_GAS_LIMIT / 2`.
+4. **Compile settings:** `optimizer_runs = 1` for the vault alone saves about 330 B. Not enough, and a gas cost.
+**Recommendation:** option 1 for M5, because it keeps ADR-031a's rule (the vault is the only custodian; the others hold
+numbers) and the book can be reviewed on its own. Needs a design pass on the book's interface, and an ADR.
 
 ---
 

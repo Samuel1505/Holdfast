@@ -3,6 +3,7 @@ pragma solidity 0.8.26;
 
 import {FullMath} from "v4-core/src/libraries/FullMath.sol";
 import {FixedPoint96} from "v4-core/src/libraries/FixedPoint96.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {BpsMath} from "./BpsMath.sol";
 
 /// @title PriceMath
@@ -13,6 +14,10 @@ import {BpsMath} from "./BpsMath.sol";
 library PriceMath {
     /// @notice A `sqrtPriceX96` of zero was supplied where a positive price is required.
     error ZeroSqrtPrice();
+
+    /// @notice A reference-pool fee of 100% or more leaves nothing to swap into.
+    /// @param refFee The offending fee in hundredths of a bip.
+    error InvalidRefFee(uint24 refFee);
 
     /// @notice Price of token0 in token1 as a Q96 fixed-point number: `sqrtPriceX96^2 / 2^96`.
     /// @dev Rounds DOWN. Floors to 0 near `MIN_SQRT_PRICE`; do not divide by it.
@@ -97,6 +102,49 @@ library PriceMath {
         uint256 quote = oracleQuote(amountIn, zeroForOne, sqrtPriceX96);
         // Rounds up: the output requirement is never understated.
         amountOutMin = FullMath.mulDivRoundingUp(quote, BpsMath.complementBps(slippageBps), BpsMath.BPS);
+    }
+
+    /// @notice The reference-pool price limit that keeps a swap's output at or above the oracle-bounded minimum.
+    /// @dev ACCOUNTING.md §3.3, §7; ADR-032. Let `R = (BPS - slippageBps) / BPS / ((1e6 - refFee) / 1e6)` (rounded UP).
+    ///      Every unit executes at a marginal price no worse than the limit, after the pool's fee, so the average
+    ///      output per input is at least `limitPrice * (1 - fee)`; requiring that to be `>= oraclePrice * (1 - slip)`
+    ///      needs `sqrtLimit >= sqrtP * sqrt(R)` when selling token0 and `sqrtLimit <= sqrtP / sqrt(R)` when selling
+    ///      token1. `sqrt(R) <= (1 + R) / 2` (AM-GM), so `sqrtP * (1 + R) / 2` (rounded up) is never less restrictive than
+    ///      the exact limit for token0 sales, and `sqrtP * 2 / (1 + R)` (rounded down) never less restrictive for token1
+    ///      sales. The result is clamped inside `(MIN_SQRT_PRICE, MAX_SQRT_PRICE)`. A limit on the wrong side of the
+    ///      pool's price is not an error here; the caller compares and skips.
+    ///      Reverts `BpsMath.BpsAboveBase` if `slippageBps > BPS` and `InvalidRefFee` if `refFee >= 1e6`.
+    /// @param sqrtP The oracle price.
+    /// @param zeroForOne True if token0 is sold.
+    /// @param refFee The reference pool's LP fee in hundredths of a bip.
+    /// @param slippageBps Allowed slippage versus the oracle quote, in bps.
+    /// @return limit `sqrtPriceLimitX96` to pass to the swap.
+    function swapPriceLimit(
+        uint160 sqrtP,
+        bool zeroForOne,
+        uint24 refFee,
+        uint256 slippageBps
+    ) internal pure returns (uint160 limit) {
+        if (refFee >= 1_000_000) revert InvalidRefFee(refFee);
+        // Rounds up: R is never understated, which only makes the limit stricter.
+        uint256 ratio = FullMath.mulDivRoundingUp(
+            BpsMath.complementBps(slippageBps) * 1_000_000, 1e18, BpsMath.BPS * (1_000_000 - uint256(refFee))
+        );
+        if (zeroForOne) {
+            // Rounds up: a higher limit for a token0 sale is stricter.
+            uint256 l = FullMath.mulDivRoundingUp(sqrtP, 1e18 + ratio, 2e18);
+            // Both bounds are strict inside the pool, and the limit may not be at or above the price it starts from.
+            if (l <= TickMath.MIN_SQRT_PRICE) l = uint256(TickMath.MIN_SQRT_PRICE) + 1;
+            if (l >= TickMath.MAX_SQRT_PRICE) l = uint256(TickMath.MAX_SQRT_PRICE) - 1;
+            // forge-lint: disable-next-line(unsafe-typecast)
+            return uint160(l);
+        }
+        // Rounds down: a lower limit for a token1 sale is stricter.
+        uint256 m = FullMath.mulDiv(sqrtP, 2e18, 1e18 + ratio);
+        if (m <= TickMath.MIN_SQRT_PRICE) m = uint256(TickMath.MIN_SQRT_PRICE) + 1;
+        if (m >= TickMath.MAX_SQRT_PRICE) m = uint256(TickMath.MAX_SQRT_PRICE) - 1;
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return uint160(m);
     }
 
     /// @notice Whether an oracle reading may be used: non-zero, not from the future, and at most `maxAge` old.

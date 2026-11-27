@@ -13,11 +13,9 @@ contract HoldfastInvariants is HoldfastFixture {
     using StateLibrary for *;
 
     PoolHandler internal handler;
-    uint256 internal seedJ;
 
     function setUp() public {
         _setUpSeededParity();
-        (, seedJ,,,) = vault.ledger();
         handler = new PoolHandler(
             curatedKey, swapRouter, modifyLiquidityRouter, donateRouter, token0, token1, vault, oracle, address(this)
         );
@@ -110,12 +108,14 @@ contract HoldfastInvariants is HoldfastFixture {
         assertEq(frozen, vault.state() == PeriodState.Closing);
     }
 
-    /// @dev Until grading and the waterfall exist (M4, M5) no settlement may move the claim ledger.
-    function invariant_settlementLeavesClaimLedgerUntouched() public view {
-        (uint256 s, uint256 j, uint256 e,,) = vault.ledger();
+    /// @dev I-02, from M4 on (it replaces the M3 invariant "settlement leaves the claim ledger untouched", which held only
+    ///      while grading did not exist): `S + J + E` is exactly the vault's own valuation of its assets at the last
+    ///      settlement. StableLP stays at zero until the waterfall (M5): a settlement is a residual to ActiveLP.
+    function invariant_I02_ledgerEqualsLiveAssets_andStableIsUntouched() public view {
+        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = vault.ledger();
+        assertEq(s + j + e, v0 + b0, "I-02: S + J + E == A");
         assertEq(s, 0);
-        assertEq(e, 0);
-        assertEq(j, seedJ);
+        assertEq(e, 0, "no bond is posted in this suite, so no curator is liable and no fee accrues");
     }
 
     /// @dev The vault's range ticks stay aligned and the benchmark is always the configured width unless clamped.

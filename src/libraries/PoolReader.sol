@@ -80,8 +80,14 @@ library PoolReader {
         if (words.length != FREEZE_SLOT_COUNT) revert UnexpectedWordCount(words.length, FREEZE_SLOT_COUNT);
 
         int24 tick = _tick(words[0]);
-        positionA = _decodePosition(words, 3, 9, 11, tick, a, words[1], words[2]);
-        positionB = _decodePosition(words, 6, 13, 15, tick, b, words[1], words[2]);
+        // Two iterations through one copy of `_decodePosition`: the compiler would otherwise clone it per literal offset
+        // (ADR-031a: vault size).
+        FrozenPosition[2] memory decoded;
+        PositionKey[2] memory keys = [a, b];
+        for (uint256 i; i < 2; ++i) {
+            decoded[i] = _decodePosition(words, 3 + 3 * i, 9 + 4 * i, 11 + 4 * i, tick, keys[i], words[1], words[2]);
+        }
+        (positionA, positionB) = (decoded[0], decoded[1]);
     }
 
     /// @notice Reads and decodes both positions with one external call.

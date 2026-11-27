@@ -108,17 +108,20 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         assertEq(vault.periodIndex(), 1);
     }
 
-    function test_settle_leavesClaimLedgerUntouched_gradingAndWaterfallAreLater() public {
+    /// @dev From M4 a settlement sets `J` as the residual (ACCOUNTING.md 9.2) so `S + J + E == A` exactly; `S` stays zero until
+    ///      the waterfall (M5) and `E` stays zero for a curator with no bond (not liable, so no fee).
+    function test_settle_ledgerIsTheResidual_stableAndEscrowUntouched() public {
         (uint256 s, uint256 j, uint256 e,,) = vault.ledger();
         _swapExactIn(true, 40e18);
         _swapExactIn(false, 25e18);
         _syncOracleToSpot();
         _warpToPeriodEnd();
         vault.settlePeriod();
-        (uint256 s2, uint256 j2, uint256 e2,,) = vault.ledger();
+        (uint256 s2, uint256 j2, uint256 e2, uint256 v0, uint256 b0) = vault.ledger();
         assertEq(s2, s);
-        assertEq(j2, j);
         assertEq(e2, e);
+        assertEq(s2 + j2 + e2, v0 + b0, "I-02");
+        assertApproxEqRel(j2, j, 0.01e18, "J moved only by the round trip's fees and impermanent loss");
     }
 
     // ─── value is conserved through collect, re-centre and redeploy ──────────────────────────────

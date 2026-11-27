@@ -298,5 +298,73 @@ contract PriceMathTest is Test {
         bool expected = p != 0 && updatedAt <= nowTs && uint256(nowTs) - updatedAt <= maxAge;
         assertEq(PriceMath.isFresh(p, updatedAt, nowTs, maxAge), expected);
     }
-}
 
+    // ─── swapPriceLimit (ADR-032) ────────────────────────────────────────────────────────────────
+
+    uint160 internal constant PX = 2 ** 96;
+
+    function test_swapPriceLimit_slippageAboveFee_putsTheLimitBelowForATokenZeroSale() public pure {
+        uint160 limit = PriceMath.swapPriceLimit(PX, true, 500, 30); // fee 0.05% < slippage 0.30%
+        assertLt(limit, PX);
+        assertGt(limit, PX - PX / 100, "within 1% of the oracle in root terms");
+    }
+
+    function test_swapPriceLimit_slippageAboveFee_putsTheLimitAboveForATokenOneSale() public pure {
+        uint160 limit = PriceMath.swapPriceLimit(PX, false, 500, 30);
+        assertGt(limit, PX);
+        assertLt(limit, PX + PX / 100);
+    }
+
+    function test_swapPriceLimit_feeAboveSlippage_putsTheLimitOnTheOtherSideOfTheOracle() public pure {
+        assertGt(
+            PriceMath.swapPriceLimit(PX, true, 10_000, 30),
+            PX,
+            "a 1% fee leaves no room: the pool must pay better than the oracle"
+        );
+        assertLt(PriceMath.swapPriceLimit(PX, false, 10_000, 30), PX);
+    }
+
+    function test_swapPriceLimit_feeOfOneHundredPercent_reverts() public {
+        vm.expectRevert(abi.encodeWithSelector(PriceMath.InvalidRefFee.selector, uint24(1_000_000)));
+        PriceMath.swapPriceLimit(PX, true, 1_000_000, 30);
+    }
+
+    function test_swapPriceLimit_slippageAboveBase_reverts() public {
+        vm.expectRevert();
+        PriceMath.swapPriceLimit(PX, true, 500, 10_001);
+    }
+
+    function test_swapPriceLimit_isClampedInsideThePoolBounds() public pure {
+        uint160 lo = PriceMath.swapPriceLimit(TickMath.MIN_SQRT_PRICE + 1, true, 500, 300);
+        assertGt(lo, TickMath.MIN_SQRT_PRICE);
+        uint160 hi = PriceMath.swapPriceLimit(TickMath.MAX_SQRT_PRICE - 1, false, 500, 300);
+        assertLt(hi, TickMath.MAX_SQRT_PRICE);
+    }
+
+    /// @dev The property the limit exists for: every unit executes at no worse than the limit price, net of the pool's fee, and
+    ///      that is at least the oracle price less the slippage bound. Checked in exact integer arithmetic.
+    function testFuzz_swapPriceLimit_guaranteesTheOracleBound(
+        uint160 sqrtP,
+        bool zeroForOne,
+        uint24 fee,
+        uint16 slip
+    ) public pure {
+        sqrtP = uint160(bound(uint256(sqrtP), 2 ** 64, uint256(TickMath.MAX_SQRT_PRICE) / 4));
+        fee = uint24(bound(uint256(fee), 0, 999_999));
+        slip = uint16(bound(uint256(slip), 0, 10_000));
+        uint160 limit = PriceMath.swapPriceLimit(sqrtP, zeroForOne, fee, slip);
+        // A clamped limit only arises where the fee leaves no room at all (the limit would lie outside the pool's price range);
+        // it is then on the wrong side of any real pool price, and the engine skips the swap, so the bound is vacuous.
+        vm.assume(limit > TickMath.MIN_SQRT_PRICE + 1 && limit < TickMath.MAX_SQRT_PRICE - 1);
+
+        // zeroForOne: limitPrice * (1 - fee) >= oraclePrice * (1 - slip); token1 input: the same with the roles swapped, since
+        // the output per input is 1 / price. Compared as price ratios scaled by 1e18, from the root ratio, so nothing overflows.
+        uint256 rootRatio = FullMath.mulDiv(zeroForOne ? limit : sqrtP, 1e18, zeroForOne ? sqrtP : limit);
+        uint256 priceRatio = FullMath.mulDiv(rootRatio, rootRatio, 1e18);
+        uint256 lhs = priceRatio * (1_000_000 - uint256(fee)) * 10_000;
+        uint256 rhs = 1e18 * (10_000 - uint256(slip)) * 1_000_000;
+        // The limit is an integer root rounded in the safe direction; allow one part per billion for the flooring of the
+        // ratios.
+        assertGe(lhs + lhs / 1e9, rhs, "average output >= oracleMinOut by construction");
+    }
+}

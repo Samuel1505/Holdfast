@@ -55,6 +55,8 @@ ETHERSCAN_API_KEY=           # or the Unichain explorer's key, per verification 
    deploy `HoldfastHook{salt}` with `(poolManager, initializer = deployer)`; assert address flags.
 5. Deploy `HoldfastSettlement()` (stateless, no arguments); its address goes into the vault's constructor as an
    immutable and is never changed (ADR-031a). After the vault, deploy `HoldfastLens(vault)`.
+   Decide the reference pool's identity (hook, fee, tick spacing) first: it is a constructor argument of the vault
+   (`VaultConfig.referencePool`, ADR-033); the pool itself is created and funded in step 7, after the vault.
    Deploy `HoldfastVault(poolManager, hook, settlement, token0, token1, fee, tickSpacing, benchmarkHalfWidthTicks, oracle, params,
    roles)`. Its constructor deploys both `TrancheToken`s (`hfSTABLE`, `hfACTIVE`) with the vault as immutable
    minter, so no address prediction or set-once minter exists.

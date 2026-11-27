@@ -6,6 +6,9 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {RangeLib} from "src/libraries/RangeLib.sol";
 import {IHoldfastVault} from "src/interfaces/IHoldfastVault.sol";
 import {RangeTracking} from "src/types/HoldfastTypes.sol";
+import {LiquidityAmounts} from "v4-periphery/src/libraries/LiquidityAmounts.sol";
+import {PositionValuation} from "src/libraries/PositionValuation.sol";
+import {PriceMath} from "src/libraries/PriceMath.sol";
 
 contract RangeLibTest is Test {
     // ─── alignDown ───────────────────────────────────────────────────────────────────────────────
@@ -306,5 +309,84 @@ contract RangeLibTest is Test {
         assertEq(inRange, t.inRange);
         assertEq(outSince, t.outOfRangeSince);
         assertEq(secs, t.cumulativeInRangeSeconds);
+    }
+
+    // ─── balancingSwap (ADR-032) ─────────────────────────────────────────────────────────────────
+
+    uint160 internal constant P1 = 2 ** 96;
+
+    function test_balancingSwap_allToken1_sellsAboutHalf() public pure {
+        (bool zeroForOne, uint256 amountIn) = RangeLib.balancingSwap(P1, -120, 120, 0, 1000e18);
+        assertFalse(zeroForOne);
+        assertApproxEqRel(amountIn, 500e18, 0.01e18);
+    }
+
+    function test_balancingSwap_allToken0_sellsAboutHalf() public pure {
+        (bool zeroForOne, uint256 amountIn) = RangeLib.balancingSwap(P1, -120, 120, 1000e18, 0);
+        assertTrue(zeroForOne);
+        assertApproxEqRel(amountIn, 500e18, 0.01e18);
+    }
+
+    function test_balancingSwap_balanced_isZero() public pure {
+        (, uint256 amountIn) = RangeLib.balancingSwap(P1, -120, 120, 500e18, 500e18);
+        assertLe(amountIn, 1e16, "at most dust from the rounding of the target");
+    }
+
+    function test_balancingSwap_rangeAbovePrice_sellsAllToken1() public pure {
+        (bool zeroForOne, uint256 amountIn) = RangeLib.balancingSwap(P1, 60, 240, 7e18, 1000e18);
+        assertFalse(zeroForOne);
+        assertEq(amountIn, 1000e18);
+    }
+
+    function test_balancingSwap_rangeBelowPrice_sellsAllToken0() public pure {
+        (bool zeroForOne, uint256 amountIn) = RangeLib.balancingSwap(P1, -240, -60, 1000e18, 7e18);
+        assertTrue(zeroForOne);
+        assertEq(amountIn, 1000e18);
+    }
+
+    function test_balancingSwap_emptyInventory_isZero() public pure {
+        (, uint256 amountIn) = RangeLib.balancingSwap(P1, -120, 120, 0, 0);
+        assertEq(amountIn, 0);
+    }
+
+    /// @dev After the swap at the oracle price (no fee), what is left unused when the range is filled is a vanishing share of
+    ///      the benchmark's value, for any range, price inside it and starting inventory.
+    function testFuzz_balancingSwap_leavesOnlyDustUnused(
+        int24 centreTick,
+        uint8 widthSteps,
+        uint8 offsetPct,
+        uint96 idle0,
+        uint96 idle1
+    ) public pure {
+        centreTick = int24(bound(int256(centreTick), -60_000, 60_000));
+        int24 half = int24(int256(bound(uint256(widthSteps), 1, 100))) * 60;
+        int24 lower = RangeLib.alignDown(centreTick, 60) - half;
+        int24 upper = RangeLib.alignDown(centreTick, 60) + half;
+        // A price strictly inside the range.
+        int24 priceTick = lower + 60 + int24(int256(bound(uint256(offsetPct), 0, 100))) * (2 * half - 120) / 100;
+        uint160 sqrtP = TickMath.getSqrtPriceAtTick(priceTick);
+        uint256 a0 = bound(uint256(idle0), 1e15, 1e24);
+        uint256 a1 = bound(uint256(idle1), 1e15, 1e24);
+
+        (bool zeroForOne, uint256 amountIn) = RangeLib.balancingSwap(sqrtP, lower, upper, a0, a1);
+        uint256 w = PriceMath.valueInQuote(a0, a1, sqrtP);
+        if (amountIn != 0) {
+            if (zeroForOne) {
+                uint256 out = PriceMath.valueInQuote(amountIn, 0, sqrtP);
+                a0 -= amountIn;
+                a1 += out;
+            } else {
+                uint256 out = PriceMath.oracleQuote(amountIn, false, sqrtP);
+                a1 -= amountIn;
+                a0 += out;
+            }
+        }
+        uint128 liq = LiquidityAmounts.getLiquidityForAmounts(
+            sqrtP, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), a0, a1
+        );
+        (uint256 u0, uint256 u1) = PositionValuation.amountsAt(sqrtP, lower, upper, liq);
+        uint256 used = PriceMath.valueInQuote(u0, u1, sqrtP);
+        uint256 unused = w > used ? w - used : 0;
+        assertLe(unused, w / 10_000 + 1e6, "at most 0.01% of the value is left unused, plus rounding dust");
     }
 }

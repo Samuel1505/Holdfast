@@ -14,16 +14,18 @@ import {PoolId} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
-import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {PoolSwapTest} from "v4-core/src/test/PoolSwapTest.sol";
 import {IHoldfastHook} from "src/interfaces/IHoldfastHook.sol";
+import {IHoldfastLens} from "src/interfaces/IHoldfastLens.sol";
+import {IHoldfastSettlement} from "src/interfaces/IHoldfastSettlement.sol";
 import {IHoldfastVault} from "src/interfaces/IHoldfastVault.sol";
 import {HoldfastHook} from "src/HoldfastHook.sol";
 import {HoldfastVault} from "src/HoldfastVault.sol";
 import {HoldfastLens} from "src/HoldfastLens.sol";
 import {HoldfastSettlement} from "src/HoldfastSettlement.sol";
 import {MockPriceOracle} from "src/oracle/MockPriceOracle.sol";
-import {CuratorPolicy, Params, VaultConfig} from "src/types/HoldfastTypes.sol";
+import {CuratorPolicy, Params, PeriodRecord, ReferencePool, VaultConfig} from "src/types/HoldfastTypes.sol";
 import {MockERC20Decimals} from "./MockERC20Decimals.sol";
 
 /// @notice Deploys a real PoolManager (v4-core `Deployers`), two tokens, a mined `HoldfastHook`, a mock oracle, and
@@ -45,7 +47,10 @@ abstract contract HoldfastFixture is Deployers {
     HoldfastHook internal hook;
     HoldfastVault internal vault;
     HoldfastLens internal lens;
-    HoldfastSettlement internal settlement;
+    IHoldfastSettlement internal settlement;
+    PoolKey internal referenceKey;
+    /// @dev The reference pool the next `_wire` configures at construction; none (`tickSpacing == 0`) by default.
+    ReferencePool internal referenceConfig;
     MockPriceOracle internal oracle;
     MockERC20Decimals internal token0;
     MockERC20Decimals internal token1;
@@ -124,7 +129,8 @@ abstract contract HoldfastFixture is Deployers {
             guardian: guardian,
             curator: curator,
             minRequestQuote: 10 ** token1.decimals(),
-            minBenchmarkLiquidity: 1
+            minBenchmarkLiquidity: 1,
+            referencePool: referenceConfig
         });
     }
 
@@ -190,6 +196,106 @@ abstract contract HoldfastFixture is Deployers {
         uint256 amount1
     ) internal returns (uint256 shares) {
         shares = vault.seed(amount0, amount1);
+    }
+
+    /// @dev Creates and funds the pool the vault was configured with as its reference pool (`referenceConfig` at `_wire`;
+    ///      DEPLOYMENT.md §4 step 7): deep liquidity over a wide range at `startTick`.
+    function _deployReferencePool(
+        int24 startTick,
+        uint128 liquidity
+    ) internal {
+        referenceKey = PoolKey({
+            currency0: curatedKey.currency0,
+            currency1: curatedKey.currency1,
+            fee: referenceConfig.fee,
+            tickSpacing: referenceConfig.tickSpacing,
+            hooks: IHooks(referenceConfig.hooks)
+        });
+        manager.initialize(referenceKey, TickMath.getSqrtPriceAtTick(startTick));
+        modifyLiquidityRouter.modifyLiquidity(
+            referenceKey,
+            ModifyLiquidityParams({
+                tickLower: -30_000, tickUpper: 30_000, liquidityDelta: int256(uint256(liquidity)), salt: 0
+            }),
+            ""
+        );
+    }
+
+    /// @dev Moves the reference pool's price to `sqrtTarget` with a swap that stops at it.
+    function _moveReferenceTo(
+        uint160 sqrtTarget
+    ) internal {
+        (uint160 current,,,) = manager.getSlot0(referenceKey.toId());
+        if (current == sqrtTarget) return;
+        bool zeroForOne = sqrtTarget < current;
+        swapRouter.swap(
+            referenceKey,
+            SwapParams({
+                zeroForOne: zeroForOne, amountSpecified: -int256(uint256(1e30)), sqrtPriceLimitX96: sqrtTarget
+            }),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+            ""
+        );
+    }
+
+    /// @dev Pushes the curated pool's price to `sqrtTarget`, points the oracle and the reference pool at it.
+    function _moveMarketTo(
+        uint160 sqrtTarget
+    ) internal {
+        uint160 current = _spot();
+        if (current != sqrtTarget) {
+            bool zeroForOne = sqrtTarget < current;
+            swapRouter.swap(
+                curatedKey,
+                SwapParams({
+                    zeroForOne: zeroForOne, amountSpecified: -int256(uint256(1e30)), sqrtPriceLimitX96: sqrtTarget
+                }),
+                PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+                ""
+            );
+        }
+        oracle.setPrice(sqrtTarget);
+        if (referenceKey.tickSpacing != 0) _moveReferenceTo(sqrtTarget);
+    }
+
+    /// @dev Round trips of `amount` token0 then token1, which earn fees without moving the price much.
+    function _chop(
+        uint256 rounds,
+        uint256 amount
+    ) internal {
+        for (uint256 i; i < rounds; ++i) {
+            _swapExactIn(true, amount);
+            _swapExactIn(false, amount);
+        }
+    }
+
+    /// @dev Posts bond from this contract (the test is the owner, the seeder, and `msg.sender` of every call it makes).
+    function _postBond(
+        uint256 amount1
+    ) internal {
+        vault.postBond(amount1);
+    }
+
+    /// @dev Syncs the oracle to spot, moves to the period end and settles.
+    function _closePeriod() internal returns (PeriodRecord memory) {
+        _syncOracleToSpot();
+        _warpToPeriodEnd();
+        return vault.settlePeriod();
+    }
+
+    /// @dev All stages with 18-decimal tokens at price 1.0, a reference pool configured at construction (no-hook, fee 500,
+    ///      spacing 10), `bond1` posted before the seed (DEPLOYMENT.md §4) and a 1000 + 1000 seed (A is about 2000, so a bond of
+    ///      50 clears the default 2% minimum), then the reference pool created deep at price 1.0.
+    function _setUpSeededWithBondAndReference(
+        uint256 bond1
+    ) internal {
+        _deployManagerAndTokens(18, 18);
+        referenceConfig = ReferencePool({hooks: address(0), fee: 500, tickSpacing: 10});
+        _wire(0, _defaultParams(18), _defaultPolicy(), 1);
+        _initializePool(0);
+        if (bond1 != 0) _postBond(bond1);
+        _seed(1000e18, 1000e18);
+        _deployReferencePool(0, 1e24);
     }
 
     /// @dev All stages with 18-decimal tokens at price 1.0 and a 1000 + 1000 seed.

@@ -77,11 +77,14 @@ Order of work: the settlement-engine / lens split (no behaviour change, size con
 re-centre swap (T-21); then grading, escrow and bond, all settlement-path logic in `HoldfastSettlement` or an existing
 library, never in the vault.
 
-- [ ] Split: `HoldfastSettlement`, `HoldfastLens`, single oracle call site; vault runtime under about 20 kB.
-- [ ] Benchmark re-centre swap with reference pool plumbing (ADR-032); T-21 test over three periods.
-- [ ] Escrow accrue / claw / vest / `claimCuratorFees`.
-- [ ] Bond post / cover / delayed withdrawal / retire / replace; `curatorActive` and `curatorLiable` logic.
-- [ ] Tests: Examples 1–3 through real settlements; T-10, T-11; I-05, I-06.
+- [x] Split: `HoldfastSettlement`, `HoldfastLens`, single oracle call site; vault runtime 20,459 B after the split (ADR-031a).
+- [x] Benchmark re-centre swap with the reference pool as a constructor argument (ADR-032, ADR-033); T-21 test over three
+      periods, one a partial reversal, plus the old-logic regression guard.
+- [x] Escrow accrue / claw / vest / `claimCuratorFees`.
+- [x] Bond post / cover / delayed withdrawal / retire / replace; `curatorActive` and `curatorLiable` logic.
+- [x] Tests: Examples 1-3 (verbatim at the engine, as relations through real settlements); T-10, T-11, T-21; I-02, I-05, I-06.
+- [ ] Open, blocks M5: ADR-034. The vault is 24,467 B of 24,576 B (engine 9,362 B, lens 6,475 B); M5-M8 cannot fit without a
+      further split. Invariants were run at 50 x 100 locally; the 256 x 500 gate is still to run.
 
 ## M5 — Tranches and waterfall
 

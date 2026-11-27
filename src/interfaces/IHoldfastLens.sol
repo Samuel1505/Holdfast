@@ -2,7 +2,16 @@
 pragma solidity 0.8.26;
 
 import {Currency} from "v4-core/src/types/Currency.sol";
-import {CuratorPolicy, FrozenQuantities, LedgerBuckets, Params, PeriodRecord} from "../types/HoldfastTypes.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {
+    BondInfo,
+    CuratorInfo,
+    CuratorPolicy,
+    FrozenQuantities,
+    LedgerBuckets,
+    Params,
+    PeriodRecord
+} from "../types/HoldfastTypes.sol";
 
 /// @title IHoldfastLens
 /// @notice The vault's struct views (SPEC.md §9), decoded from raw storage so the vault does not carry their ABI
@@ -31,6 +40,17 @@ interface IHoldfastLens {
     /// @notice The quantities frozen at the latest boundary; valid for the running period only while its
     ///         `periodIndex` equals the vault's (ADR-023).
     function frozenQuantities() external view returns (FrozenQuantities memory);
+
+    /// @notice Curator bond state: the bond, the pending withdrawal and the bond the curator must hold (SPEC.md §7.5).
+    /// @dev `requiredBond1` is `ceil(minBondBps x A)` with `A = S + J + E` as of the last settlement.
+    function bondInfo() external view returns (BondInfo memory);
+
+    /// @notice Curator status, liability, vested fees and escrow (SPEC.md §7). `payable0`/`payable1` are the curator's own
+    ///         vested balance (ADR-033).
+    function curatorInfo() external view returns (CuratorInfo memory);
+
+    /// @notice The configured reference pool, or an empty key if none (SPEC.md §7.3, ADR-032).
+    function referencePoolKey() external view returns (PoolKey memory);
 
     /// @notice The immutable record of a settled period; all zero for a period that has not settled.
     /// @param index Period index.

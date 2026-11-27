@@ -98,12 +98,14 @@ ActiveLP only via an explicit owner `sweepUnaccounted` that itself is in `PARAME
 *Attack:* curator withdraws bond right before a losing period settles; or retires mid-period.
 *Mitigation:* bond withdrawals delayed by `bondUnlockPeriods` settlements; liability fixed at period open
 (`A§4.1`); losses during the delay are deducted first (`SPEC §7.5`).
-*Test:* retire mid-period then lose → bond still pays.
+*Test:* `test/security/T-10_BondEscape.t.sol`: retire mid-period then lose, the bond still pays; a withdrawal requested before a losing
+period cannot be executed before `bondUnlockPeriods` and pays what is left after the cover.
 
 ### T-11 Escrow escape
 *Attack:* take fees immediately after a lucky period, before the next period reveals losses.
 *Mitigation:* fees escrowed one full period and clawed first (`A§6.1`).
-*Test:* Example 3 in `ACCOUNTING.md`.
+*Test:* `test/security/T-11_EscrowEscape.t.sol`: Example 3 in `ACCOUNTING.md` through real settlements; the fee is not claimable
+until a full period has passed, and a loss claws it first.
 
 ### T-21 Benchmark starvation after a one-directional move
 *Attack:* none needed; it is a failure of the rule. After a large move the benchmark's inventory is single-sided, so
@@ -117,7 +119,7 @@ refusal skips the swap rather than reverting, so withdrawals never depend on the
 *Residual risk:* with no reference pool configured, or one more than `maxOracleDeviationBps` from the oracle, the swap is
 skipped and the benchmark stays under-deployed for that period (`BenchmarkSwapSkipped` is the signal). Deployment
 requires a reference pool (`DEPLOYMENT.md`); `keeperRebalance` has the same latent defect and is tracked as Q-13 (M7).
-*Test:* `test/integration/BenchmarkStarvation.t.sol`: a large one-directional move; the old logic's deployable
+*Test:* `test/security/T-21_BenchmarkStarvation.t.sol`: a large one-directional move; the old logic's deployable
 liquidity is zero (regression guard); the fix redeploys fully across three consecutive periods, one a partial reversal;
 plus the fuzzed plan and every skip path.
 

@@ -1,22 +1,71 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {FullMath} from "v4-core/src/libraries/FullMath.sol";
+import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IHoldfastVault} from "../interfaces/IHoldfastVault.sol";
 import {RangeTracking} from "../types/HoldfastTypes.sol";
+import {PriceMath} from "./PriceMath.sol";
 
 /// @title RangeLib
 /// @notice Tick alignment, oracle-centred benchmark ranges, curator range validation, and the hook's
 ///         in-range tracking state machine.
 /// @dev ACCOUNTING.md §2.2, §3.3, §7, §10; SPEC.md §7.2, §8.8. Pure functions; no storage access.
 library RangeLib {
+    /// @dev Reference liquidity used to measure the token ratio a range needs; large so integer rounding is negligible.
+    uint128 private constant UNIT_LIQUIDITY = uint128(1) << 100;
+
     /// @notice `tickSpacing` must be strictly positive.
     /// @param tickSpacing The offending spacing.
     error InvalidTickSpacing(int24 tickSpacing);
 
     /// @notice A benchmark half-width of zero would define an empty range.
     error ZeroHalfWidth();
+
+    /// @notice The inventory swap that lets `idle0`/`idle1` fill `[lower, upper)` at the oracle price (ADR-032).
+    /// @dev ACCOUNTING.md §3.3. With `need0`/`need1` the token amounts one unit of liquidity needs at `sqrtP`, the
+    ///      token0 value share is `rho = need0 * p / (need0 * p + need1)`, the portfolio is `W = value(idle0, idle1, P)`
+    ///      and the target holdings are `t0 = rho * W / p` (rounded down) and `t1 = W - rho * W`. If `idle0 > t0` it
+    ///      sells `idle0 - t0` token0, otherwise it sells `idle1 - t1` token1. A range wholly above the price
+    ///      (`sqrtP <= sqrtLower`) needs only token0, so all token1 is sold; wholly below (`sqrtP >= sqrtUpper`) only
+    ///      token1, so all token0 is sold. The result depends on nothing but its arguments: no caller chooses it.
+    ///      Does not apply the reference pool's fee or price impact; the dust that leaves stays idle.
+    /// @param sqrtP The settlement (oracle) price.
+    /// @param lower Range lower tick.
+    /// @param upper Range upper tick, above `lower`.
+    /// @param idle0 Raw token0 units available.
+    /// @param idle1 Raw token1 units available.
+    /// @return zeroForOne True if token0 is sold.
+    /// @return amountIn Raw units of the token sold; 0 if the inventory already matches.
+    function balancingSwap(
+        uint160 sqrtP,
+        int24 lower,
+        int24 upper,
+        uint256 idle0,
+        uint256 idle1
+    ) internal pure returns (bool zeroForOne, uint256 amountIn) {
+        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
+        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
+        if (sqrtP <= sqrtLower) return (false, idle1);
+        if (sqrtP >= sqrtUpper) return (true, idle0);
+
+        uint256 need0Value =
+            PriceMath.valueInQuote(SqrtPriceMath.getAmount0Delta(sqrtP, sqrtUpper, UNIT_LIQUIDITY, false), 0, sqrtP);
+        uint256 need1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtP, UNIT_LIQUIDITY, false);
+        uint256 total = need0Value + need1;
+        // Inside the range both needs are positive for any real range; guard anyway so a degenerate range is a no-op.
+        if (total == 0) return (false, 0);
+
+        uint256 worth = PriceMath.valueInQuote(idle0, idle1, sqrtP);
+        // Rounds down: the target token0 value never exceeds its exact share.
+        uint256 target0Value = FullMath.mulDiv(worth, need0Value, total);
+        uint256 target0 = PriceMath.oracleQuote(target0Value, false, sqrtP);
+        if (idle0 > target0) return (true, idle0 - target0);
+        uint256 target1 = worth - target0Value;
+        return (false, idle1 > target1 ? idle1 - target1 : 0);
+    }
 
     /// @notice Largest multiple of `tickSpacing` that is `<= tick` (floor towards negative infinity).
     /// @dev Solidity's `/` truncates towards zero, so negative non-multiples are decremented one step.

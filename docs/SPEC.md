@@ -263,7 +263,8 @@ Emits `Rebalanced(periodIndex, oldLower, oldUpper, newLower, newUpper, swapIn, s
 The vault is (almost) the only liquidity in the curated pool. After removing its position the pool is
 empty apart from the dust benchmark, so a swap there would execute at a catastrophic price. Rebalance
 swaps MUST route through `referencePoolKey` (a deep pool of the same pair, e.g. the canonical no-hook
-v4 pool), set by the owner with timelock, and verified to have the same currencies.
+v4 pool), set by the owner with timelock, and verified to have the same currencies. Until the timelocked change exists (M8)
+the reference pool is the vault's constructor argument (ADR-033); the benchmark re-centre swap (§8.8) already uses it.
 
 ### 7.4 `keeperRebalance()` — permissionless
 Eligible only when all hold: state `Open`, `!paused`; the hook reports the vault range out of range
@@ -273,25 +274,34 @@ Executes `rebalance` with: range centred on the oracle tick at `policy.keeperHal
 (passive mode). Emits `KeeperRebalanced`.
 
 ### 7.5 Bond
-- `postBond(uint256 amount1)` — anyone may post (typically the curator); held as 6909 `bond1`.
-- `requestBondWithdrawal(uint256 amount1)` — curator only; becomes executable after
-  `bondUnlockPeriods` settlements **and** only if the remaining bond ≥ `minBondBps × A`, or the curator
-  is retiring (`retire()` sets `curatorActive = false` immediately; the bond stays locked for
-  `bondUnlockPeriods` more settlements to cover losses already incurred).
-- `executeBondWithdrawal()` — pays out after the delay. Bond used for shortfalls during the delay is
-  deducted first.
-- `curatorActive` is recomputed at every settlement: `bond1 ≥ minBondBps × A` and not retired/removed.
+- `postBond(uint256 amount1)` — anyone may post (typically the curator); held as 6909 `bond1`. Allowed before `seed`.
+- `requestBondWithdrawal(uint256 amount1)` — curator only; executable once `periodIndex ≥ requestPeriodIndex +
+  bondUnlockPeriods`, and only if the remaining bond ≥ `⌈minBondBps × A⌉` (`A = S + J + E` at the last settlement), or the
+  curator is retiring (`retire()` sets `curatorActive = false` immediately; the bond stays locked for
+  `bondUnlockPeriods` more settlements to cover losses already incurred). One request at a time.
+- `executeBondWithdrawal()` — callable by the address that requested; pays `min(pending, bond1)` and, unless retired, no more
+  than `bond1 − ⌈minBondBps × A⌉`, then clears the request (ADR-033). Bond used for shortfalls during the delay is
+  deducted first, because the payout reads the bond after every settlement's cover.
+- The bond belongs to the curator seat, not to an address; a pending withdrawal keeps its recipient across a replacement
+  (ADR-033).
+- `curatorActive` is recomputed at `seed` and at every settlement: `bond1 ≥ ⌈minBondBps × A_live⌉` (bond after any cover) and
+  not retired.
 
 ### 7.6 Curator fees
 - Performance fee accrues to `E` (escrow, unvested) at settlement when `grade > 0` and `curatorLiable`
-  (`curatorLiable` is `curatorActive` captured at period open; `A§4.1`, ADR-010).
-- Escrow from period `N` is clawable during period `N+1`'s settlement; whatever remains vests and is
-  paid in kind into `curatorPayable0/1` (`A§6`).
-- `claimCuratorFees()` transfers `curatorPayable` to the curator.
+  (`curatorLiable` is `curatorActive` captured at period open together with the curator's address, `periodCurator`;
+  `A§4.1`, ADR-010). The fee is capped at what remains of the pool after the vesting escrow and the bond cover (ADR-033).
+- Escrow from period `N` is clawable during period `N+1`'s settlement, by a loss of the curator who earned it only;
+  whatever remains vests and is paid in kind into `curatorPayable0/1`, credited to the account that earned it (`A§6`).
+- `claimCuratorFees()` transfers the caller's own vested balance to the caller. It has no recipient parameter, and any
+  account with a balance may call it, so a replaced curator can still collect (ADR-033).
 
 ### 7.7 Curator replacement
 - Owner may set a new curator only when `curatorActive == false` (retired, or bond below minimum).
-- The old curator's bond withdrawal remains subject to `bondUnlockPeriods`.
+- A bond withdrawal the old curator already requested remains subject to `bondUnlockPeriods` and keeps its recipient; the
+  rest of the bond stays for the successor. The new curator is not active until the next settlement finds the bond
+  sufficient (ADR-033).
+- The running period's liability, and any fee it earns, stay with the curator who was active when it opened.
 
 ---
 
