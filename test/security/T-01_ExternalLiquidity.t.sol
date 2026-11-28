@@ -61,11 +61,11 @@ contract T01_ExternalLiquidityTest is HoldfastFixture {
         // the hook refuses it because the sender is the router.
         vm.expectRevert(_refusal());
         modifyLiquidityRouter.modifyLiquidity(
-            curatedKey, ModifyLiquidityParams(-600, 600, 1e18, vault.VAULT_SALT()), ""
+            curatedKey, ModifyLiquidityParams(-600, 600, 1e18, bytes32(uint256(1))), ""
         );
         vm.expectRevert(_refusal());
         modifyLiquidityRouter.modifyLiquidity(
-            curatedKey, ModifyLiquidityParams(-120, 120, 1e18, vault.BENCHMARK_SALT()), ""
+            curatedKey, ModifyLiquidityParams(-120, 120, 1e18, bytes32(uint256(2))), ""
         );
     }
 
@@ -98,14 +98,14 @@ contract T01_ExternalLiquidityTest is HoldfastFixture {
     ///      address its own, empty, position and the PoolManager refuses.
     function test_T01_foreignRemoveCannotTouchVaultPosition() public {
         (uint128 liqBefore,,) = manager.getPositionInfo(
-            vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), vault.VAULT_SALT()
+            vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), bytes32(uint256(1))
         );
         vm.expectRevert(); // CannotUpdateEmptyPosition from the PoolManager (not a Holdfast error)
         modifyLiquidityRouter.modifyLiquidity(
-            curatedKey, ModifyLiquidityParams(vault.vaultLower(), vault.vaultUpper(), -1e18, vault.VAULT_SALT()), ""
+            curatedKey, ModifyLiquidityParams(vault.vaultLower(), vault.vaultUpper(), -1e18, bytes32(uint256(1))), ""
         );
         (uint128 liqAfter,,) = manager.getPositionInfo(
-            vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), vault.VAULT_SALT()
+            vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), bytes32(uint256(1))
         );
         assertEq(liqAfter, liqBefore);
     }

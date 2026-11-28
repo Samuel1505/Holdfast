@@ -7,6 +7,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {HoldfastLens} from "src/HoldfastLens.sol";
 import {HoldfastVault} from "src/HoldfastVault.sol";
+import {HoldfastCurator} from "src/HoldfastCurator.sol";
 import {MockPriceOracle} from "src/oracle/MockPriceOracle.sol";
 import {BondInfo, LedgerBuckets, PeriodRecord} from "src/types/HoldfastTypes.sol";
 import {MockERC20Decimals} from "../../utils/MockERC20Decimals.sol";
@@ -17,6 +18,7 @@ import {MockERC20Decimals} from "../../utils/MockERC20Decimals.sol";
 ///         vault's own bookkeeping: every settlement is checked against the record it returned.
 contract CuratorHandler is CommonBase, StdUtils {
     HoldfastVault internal immutable vault;
+    HoldfastCurator internal immutable book;
     HoldfastLens internal immutable lens;
     IPoolManager internal immutable pm;
     MockPriceOracle internal immutable oracle;
@@ -48,6 +50,7 @@ contract CuratorHandler is CommonBase, StdUtils {
         address curator_
     ) {
         vault = vault_;
+        book = HoldfastCurator(address(vault_.curatorBook()));
         lens = lens_;
         pm = pm_;
         oracle = oracle_;
@@ -65,27 +68,27 @@ contract CuratorHandler is CommonBase, StdUtils {
         uint256 amount
     ) external {
         amount = bound(amount, 1, 1e21);
-        vault.postBond(amount);
+        book.postBond(amount);
     }
 
     function requestWithdrawal(
         uint256 amount
     ) external {
         amount = bound(amount, 1, 6e19);
-        vm.prank(vault.curator());
-        try vault.requestBondWithdrawal(amount) {} catch {}
+        vm.prank(book.curator());
+        try book.requestBondWithdrawal(amount) {} catch {}
     }
 
     function executeWithdrawal() external {
         BondInfo memory b = lens.bondInfo();
         if (b.pendingWithdrawal1 == 0) return;
-        address who = vault.curator();
+        address who = book.curator();
         uint256 bondBefore = lens.buckets().bond1;
         uint256 balBefore = token1.balanceOf(who);
         uint64 ready = b.withdrawalReadyPeriodIndex;
         uint64 now_ = vault.periodIndex();
         vm.prank(who);
-        try vault.executeBondWithdrawal() {
+        try book.executeBondWithdrawal() {
             uint256 paid = token1.balanceOf(who) - balBefore;
             if (now_ < ready || paid > b.pendingWithdrawal1 || lens.buckets().bond1 != bondBefore - paid) {
                 ++badExecutions;
@@ -94,30 +97,31 @@ contract CuratorHandler is CommonBase, StdUtils {
     }
 
     function retire() external {
-        vm.prank(vault.curator());
-        try vault.retire() {} catch {}
+        vm.prank(book.curator());
+        try book.retire() {} catch {}
     }
 
     function replace(
         uint8 which
     ) external {
         vm.prank(owner);
-        try vault.replaceCurator(candidates[which % candidates.length]) {} catch {}
+        try book.replaceCurator(candidates[which % candidates.length]) {} catch {}
     }
 
     function claimFees() external {
-        try vault.claimCuratorFees() {} catch {}
+        try book.claimCuratorFees() {} catch {}
     }
 
     /// @dev A settlement with every effect checked against the record it returned.
     function settle() external {
-        (,, uint256 eBefore,,) = vault.ledger();
+        (,, uint256 eBefore,,) = lens.ledger();
         LedgerBuckets memory before_ = lens.buckets();
         vm.warp(vault.periodEnd());
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(pm, vault.poolId());
         vm.prank(owner);
         oracle.setPrice(sqrtPriceX96);
-        try vault.settlePeriod() returns (PeriodRecord memory r) {
+        try vault.settlePeriod() {
+            PeriodRecord memory r = lens.periodRecord(vault.periodIndex() - 1);
             ++settleSuccesses;
             LedgerBuckets memory after_ = lens.buckets();
             if (after_.bond1 != before_.bond1 - r.coverBondQuote) ++bondMovedWithoutCover;
@@ -127,7 +131,7 @@ contract CuratorHandler is CommonBase, StdUtils {
                     && (after_.curatorPayable.amount0 > before_.curatorPayable.amount0
                         || after_.curatorPayable.amount1 > before_.curatorPayable.amount1)
             ) ++payableWithoutEscrow;
-            (,, uint256 eAfter,,) = vault.ledger();
+            (,, uint256 eAfter,,) = lens.ledger();
             if (eAfter != r.feeQuote) ++escrowNotTheFee;
         } catch {}
     }

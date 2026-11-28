@@ -6,9 +6,12 @@ import {Currency} from "v4-core/src/types/Currency.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {IExtsload} from "./interfaces/IExtsload.sol";
+import {IHoldfastCurator} from "./interfaces/IHoldfastCurator.sol";
 import {IHoldfastLens} from "./interfaces/IHoldfastLens.sol";
 import {
     BondInfo,
+    BondWithdrawal,
+    CuratorState,
     CuratorInfo,
     CuratorPolicy,
     FrozenPosition,
@@ -23,6 +26,7 @@ import {
 interface IVaultTokens {
     function token0() external view returns (address);
     function token1() external view returns (address);
+    function curatorBook() external view returns (address);
 }
 
 /// @title HoldfastLens
@@ -42,29 +46,21 @@ contract HoldfastLens is IHoldfastLens {
     /// @dev token0 and token1 of the vault's pool, read once at construction.
     address private immutable TOKEN0;
     address private immutable TOKEN1;
+    /// @dev The vault's curator contract (ADR-034), which holds the seat, the policy and the books; read through its getters.
+    IHoldfastCurator private immutable BOOK;
 
     /// @dev First slot of `LedgerBuckets _buckets` (8 slots).
-    uint256 private constant SLOT_BUCKETS = 6;
+    uint256 private constant SLOT_BUCKETS = 5;
     /// @dev First slot of `Params _params` (3 slots).
-    uint256 private constant SLOT_PARAMS = 19;
-    /// @dev Slot of `CuratorPolicy _policy`.
-    uint256 private constant SLOT_POLICY = 22;
+    uint256 private constant SLOT_PARAMS = 18;
     /// @dev First slot of `FrozenQuantities _frozen` (8 slots).
-    uint256 private constant SLOT_FROZEN = 23;
+    uint256 private constant SLOT_FROZEN = 21;
     /// @dev Slot of `mapping(uint64 => PeriodRecord) _records` (14 slots per record).
-    uint256 private constant SLOT_RECORDS = 31;
+    uint256 private constant SLOT_RECORDS = 29;
     /// @dev Slot of `LedgerState _ledger` (5 slots: S, J, E, V0, B0).
-    uint256 private constant SLOT_LEDGER = 14;
-    /// @dev Slot of `address curator` (ADR-033: the current curator; `CuratorState` holds the period's).
-    uint256 private constant SLOT_CURATOR = 5;
-    /// @dev Slot of `CuratorState _cs`.
-    uint256 private constant SLOT_CURATOR_STATE = 32;
-    /// @dev First slot of `BondWithdrawal _bw` (2 slots).
-    uint256 private constant SLOT_BOND_WITHDRAWAL = 33;
-    /// @dev Slot of `uint256 _requiredBond1`.
-    uint256 private constant SLOT_REQUIRED_BOND = 36;
+    uint256 private constant SLOT_LEDGER = 13;
     /// @dev Slot of `ReferencePool _ref`.
-    uint256 private constant SLOT_REFERENCE = 35;
+    uint256 private constant SLOT_REFERENCE = 30;
 
     /// @param vault_ The vault to read.
     constructor(
@@ -74,6 +70,7 @@ contract HoldfastLens is IHoldfastLens {
         VAULT = IExtsload(vault_);
         TOKEN0 = IVaultTokens(vault_).token0();
         TOKEN1 = IVaultTokens(vault_).token1();
+        BOOK = IHoldfastCurator(IVaultTokens(vault_).curatorBook());
     }
 
     /// @inheritdoc IHoldfastLens
@@ -118,15 +115,8 @@ contract HoldfastLens is IHoldfastLens {
     }
 
     /// @inheritdoc IHoldfastLens
-    function policy() external view returns (CuratorPolicy memory p) {
-        bytes32 w = _slot(bytes32(SLOT_POLICY));
-        // forge-lint: disable-start(unsafe-typecast)
-        p.minWidthTicks = uint24(_f(w, 0, 3));
-        p.maxWidthTicks = uint24(_f(w, 3, 3));
-        p.keeperHalfWidthTicks = uint24(_f(w, 6, 3));
-        p.keeperDelaySeconds = uint32(_f(w, 9, 4));
-        // forge-lint: disable-end(unsafe-typecast)
-        p.requireInRange = _f(w, 13, 1) != 0;
+    function policy() external view returns (CuratorPolicy memory) {
+        return BOOK.policy();
     }
 
     /// @inheritdoc IHoldfastLens
@@ -144,28 +134,44 @@ contract HoldfastLens is IHoldfastLens {
 
     /// @inheritdoc IHoldfastLens
     function bondInfo() external view returns (BondInfo memory b) {
-        bytes32[] memory w = VAULT.extsload(bytes32(SLOT_BUCKETS + 7), 1);
-        b.bond1 = uint256(w[0]);
-        bytes32 w0 = _slot(bytes32(SLOT_BOND_WITHDRAWAL));
-        // forge-lint: disable-next-line(unsafe-typecast)
-        b.withdrawalReadyPeriodIndex = uint64(_f(w0, 20, 8));
-        b.pendingWithdrawal1 = _f(_slot(bytes32(SLOT_BOND_WITHDRAWAL + 1)), 0, 16);
-        b.requiredBond1 = uint256(_slot(bytes32(SLOT_REQUIRED_BOND)));
+        // forge-lint: disable-next-line(unused-return)
+        (,, BondWithdrawal memory w, uint256 required, uint256 bond1,,) = BOOK.snapshot();
+        b.bond1 = bond1;
+        b.withdrawalReadyPeriodIndex = w.readyPeriodIndex;
+        b.pendingWithdrawal1 = w.amount1;
+        b.requiredBond1 = required;
     }
 
     /// @inheritdoc IHoldfastLens
     function curatorInfo() external view returns (CuratorInfo memory c) {
-        c.curator = address(uint160(uint256(_slot(bytes32(SLOT_CURATOR)))));
-        bytes32 cs = _slot(bytes32(SLOT_CURATOR_STATE));
-        c.active = _f(cs, 20, 1) != 0;
-        c.retired = _f(cs, 21, 1) != 0;
-        c.liableThisPeriod = _f(cs, 22, 1) != 0;
-        // forge-lint: disable-next-line(unsafe-typecast)
-        c.lastRebalanceAt = uint64(_f(cs, 23, 8));
-        PairAmounts memory p = _pair(_slot(bytes32(SLOT_BUCKETS + 5))); // curatorPayable: the curator's own balance
-        c.payable0 = p.amount0;
-        c.payable1 = p.amount1;
-        c.escrowQuote = uint256(_slot(bytes32(SLOT_LEDGER + 2)));
+        // forge-lint: disable-next-line(unused-return)
+        (address curator, CuratorState memory cs,,,, uint256 escrow, PairAmounts memory vested) = BOOK.snapshot();
+        c.curator = curator;
+        c.active = cs.active;
+        c.retired = cs.retired;
+        c.liableThisPeriod = cs.liable;
+        c.lastRebalanceAt = cs.lastRebalanceAt;
+        c.payable0 = vested.amount0; // the curator's own vested balance (the book's, I-13)
+        c.payable1 = vested.amount1;
+        c.escrowQuote = escrow;
+    }
+
+    /// @inheritdoc IHoldfastLens
+    function ledger()
+        external
+        view
+        returns (uint256 stableQuote, uint256 activeQuote, uint256 escrowQuote, uint256 v0Quote, uint256 b0Quote)
+    {
+        bytes32[] memory w = VAULT.extsload(bytes32(SLOT_LEDGER), 5);
+        return (uint256(w[0]), uint256(w[1]), uint256(w[2]), uint256(w[3]), uint256(w[4]));
+    }
+
+    /// @inheritdoc IHoldfastLens
+    function currentPeriod() external view returns (uint64 index, uint64 start, uint64 end) {
+        bytes32[] memory w = VAULT.extsload(bytes32(uint256(1)), 2);
+        // forge-lint: disable-start(unsafe-typecast)
+        return (uint64(_f(w[0], 21, 8)), uint64(_f(w[1], 21, 8)), uint64(_f(w[1], 0, 8)));
+        // forge-lint: disable-end(unsafe-typecast)
     }
 
     /// @inheritdoc IHoldfastLens

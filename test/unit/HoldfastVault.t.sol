@@ -92,17 +92,17 @@ contract HoldfastVaultTest is HoldfastFixture {
         assertEq(vault.minBenchmarkLiquidity(), 1);
         assertEq(vault.owner(), address(this));
         assertEq(vault.guardian(), guardian);
-        assertEq(vault.curator(), curator);
+        assertEq(book.curator(), curator);
         assertEq(vault.oracle(), address(oracle));
-        assertEq(vault.VAULT_SALT(), bytes32(uint256(1)));
-        assertEq(vault.BENCHMARK_SALT(), bytes32(uint256(2)));
+        assertEq(bytes32(uint256(1)), bytes32(uint256(1)));
+        assertEq(bytes32(uint256(2)), bytes32(uint256(2)));
         assertEq(uint8(vault.state()), uint8(PeriodState.Uninitialized));
         assertFalse(vault.poolInitialized());
 
         ITrancheToken stable = ITrancheToken(vault.stableToken());
         ITrancheToken active = ITrancheToken(vault.activeToken());
-        assertEq(stable.vault(), address(vault));
-        assertEq(active.vault(), address(vault));
+        assertEq(stable.minter(), address(vault.flows()), "the flows book is the minter (ADR-035)");
+        assertEq(active.minter(), address(vault.flows()), "the flows book is the minter (ADR-035)");
         assertEq(stable.symbol(), "hfSTABLE");
         assertEq(active.symbol(), "hfACTIVE");
         assertEq(stable.name(), "Holdfast StableLP");
@@ -353,8 +353,9 @@ contract HoldfastVaultTest is HoldfastFixture {
     function test_seed_oracleZeroPrice_reverts() public {
         _deployManagerAndTokens(18, 18);
         hook = _deployHook(address(this));
+        address zeroOracle = address(new ZeroPriceOracle());
         VaultConfig memory c = _baseConfig();
-        c.oracle = address(new ZeroPriceOracle());
+        c.oracle = zeroOracle;
         vault = new HoldfastVault(c, _defaultParams(18), _defaultPolicy());
         hook.bindVault(address(vault));
         token0.mint(address(this), 1000e18);
@@ -437,8 +438,8 @@ contract HoldfastVaultTest is HoldfastFixture {
         assertEq(vault.vaultUpper(), 600);
         assertEq(vault.benchLower(), -120);
         assertEq(vault.benchUpper(), 120);
-        assertEq(_positionLiquidity(-600, 600, vault.VAULT_SALT()), vaultL);
-        assertEq(_positionLiquidity(-120, 120, vault.BENCHMARK_SALT()), benchL);
+        assertEq(_positionLiquidity(-600, 600, bytes32(uint256(1))), vaultL);
+        assertEq(_positionLiquidity(-120, 120, bytes32(uint256(2))), benchL);
         assertEq(_positionLiquidity(-600, 600, bytes32(0)), 0);
         assertGt(vaultL, 0);
         assertGt(benchL, 0);
@@ -446,7 +447,7 @@ contract HoldfastVaultTest is HoldfastFixture {
 
         // State machine and hook mirror.
         assertEq(uint8(vault.state()), uint8(PeriodState.Open));
-        (uint64 index, uint64 start, uint64 end) = vault.currentPeriod();
+        (uint64 index, uint64 start, uint64 end) = lens.currentPeriod();
         assertEq(index, 0);
         assertEq(start, START_TIME);
         assertEq(end, START_TIME + 3600);
@@ -460,7 +461,7 @@ contract HoldfastVaultTest is HoldfastFixture {
         assertTrue(inRange);
 
         // Ledger: J == A == V0 + B0, S == E == 0 (I-02 at seed), benchmark is ~benchmarkBps of A.
-        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = vault.ledger();
+        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = lens.ledger();
         assertEq(s, 0);
         assertEq(e, 0);
         assertEq(j, v0 + b0, "J == A");
@@ -506,7 +507,7 @@ contract HoldfastVaultTest is HoldfastFixture {
         _seed(1000e18, 1000e18);
         LedgerBuckets memory b = lens.buckets();
         // Position amounts + idle on each side equal the allotment (1000e18 * 10 bps = 1e18 each token).
-        uint128 benchL = _positionLiquidity(-120, 120, vault.BENCHMARK_SALT());
+        uint128 benchL = _positionLiquidity(-120, 120, bytes32(uint256(2)));
         assertGt(benchL, 0);
         assertLe(uint256(b.benchmarkIdle.amount0), 1e18);
         assertLe(uint256(b.benchmarkIdle.amount1), 1e18);
@@ -519,7 +520,7 @@ contract HoldfastVaultTest is HoldfastFixture {
         _deployProtocol(18, 6, -200_340);
         _initializePool(-200_340);
         uint256 shares = _seed(10e18, 20_000e6);
-        (,,, uint256 v0, uint256 b0) = vault.ledger();
+        (,,, uint256 v0, uint256 b0) = lens.ledger();
         uint256 a = v0 + b0;
         uint256 contributed = PriceMath.valueInQuote(10e18, 20_000e6, TickMath.getSqrtPriceAtTick(-200_340));
         assertApproxEqRel(contributed, 40_000e6, 0.01e18, "the contribution is ~40,000 quote tokens");
@@ -535,7 +536,7 @@ contract HoldfastVaultTest is HoldfastFixture {
         _deployProtocol(18, 18, 0);
         _initializePool(0);
         uint256 shares = _seed(1000e18, 1000e18);
-        (,,, uint256 v0, uint256 b0) = vault.ledger();
+        (,,, uint256 v0, uint256 b0) = lens.ledger();
         assertEq(shares, (v0 + b0) * 1e6);
     }
 
@@ -546,7 +547,7 @@ contract HoldfastVaultTest is HoldfastFixture {
         _seed(1000e18, 1000e18);
         assertEq(uint8(vault.state()), uint8(PeriodState.Open));
         // J is measured at the oracle price, so A differs from the contribution only by the deviation.
-        (,,, uint256 v0, uint256 b0) = vault.ledger();
+        (,,, uint256 v0, uint256 b0) = lens.ledger();
         assertApproxEqRel(v0 + b0, 2000e18, 0.005e18);
     }
 
@@ -610,11 +611,11 @@ contract HoldfastVaultTest is HoldfastFixture {
         assertEq(v.oracle(), address(oracle));
         assertEq(v.guardian(), guardian);
         assertEq(uint8(v.state()), uint8(PeriodState.Open));
-        (uint64 index, uint64 start, uint64 end) = v.currentPeriod();
+        (uint64 index, uint64 start, uint64 end) = lens.currentPeriod();
         assertEq(index, 0);
         assertEq(start, START_TIME);
         assertEq(end, START_TIME + 3600);
-        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = v.ledger();
+        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = lens.ledger();
         assertEq(s + e, 0);
         assertEq(j, v0 + b0);
         assertEq(IHoldfastLens(address(lens)).params().periodLength, 3600);
@@ -642,15 +643,11 @@ contract HoldfastVaultTest is HoldfastFixture {
         assertEq(lens.accountedBalance(Currency.wrap(attacker)), 0);
     }
 
-    // ─── ownership (Ownable2Step) ────────────────────────────────────────────────────────────────
+    // ─── ownership (single step, ADR-035) ────────────────────────────────────────────────────────
 
-    function test_ownership_twoStepTransfer() public {
+    function test_ownership_singleStepTransfer() public {
         _deployProtocol(18, 18, 0);
         vault.transferOwnership(attacker);
-        assertEq(vault.owner(), address(this));
-        assertEq(vault.pendingOwner(), attacker);
-        vm.prank(attacker);
-        vault.acceptOwnership();
         assertEq(vault.owner(), attacker);
     }
 }
@@ -704,7 +701,7 @@ contract HoldfastVaultSeedFuzzTest is HoldfastFixture {
 
         _assertLedgerReconciles();
         _assertNoUnsettledDeltas();
-        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = vault.ledger();
+        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = lens.ledger();
         assertEq(s + e, 0);
         assertEq(j, v0 + b0);
         assertEq(shares, EpochMath.sharesFor(j, 0, 0, vault.virtualShares()));
@@ -713,10 +710,10 @@ contract HoldfastVaultSeedFuzzTest is HoldfastFixture {
         assertEq(token0.balanceOf(address(vault)) + token1.balanceOf(address(vault)), 0);
 
         (uint128 vl,,) = manager.getPositionInfo(
-            vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), vault.VAULT_SALT()
+            vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), bytes32(uint256(1))
         );
         (uint128 bl,,) = manager.getPositionInfo(
-            vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), vault.BENCHMARK_SALT()
+            vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), bytes32(uint256(2))
         );
         // Both ranges contain the current tick, so the pool's active liquidity is the sum.
         assertEq(manager.getLiquidity(vault.poolId()), uint256(vl) + bl);

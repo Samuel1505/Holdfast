@@ -39,7 +39,7 @@ contract T21BenchmarkStarvationTest is HoldfastFixture {
 
     function _benchLiquidity() internal view returns (uint128 liquidity) {
         (liquidity,,) = manager.getPositionInfo(
-            vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), vault.BENCHMARK_SALT()
+            vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), bytes32(uint256(2))
         );
     }
 
@@ -48,7 +48,7 @@ contract T21BenchmarkStarvationTest is HoldfastFixture {
         uint160 price
     ) internal view returns (uint256) {
         LedgerBuckets memory b = lens.buckets();
-        (,,,, uint256 b0) = vault.ledger();
+        (,,,, uint256 b0) = lens.ledger();
         uint256 idle = PriceMath.valueInQuote(b.benchmarkIdle.amount0, b.benchmarkIdle.amount1, price);
         return b0 == 0 ? 0 : (idle * 10_000) / b0;
     }
@@ -107,7 +107,7 @@ contract T21BenchmarkStarvationTest is HoldfastFixture {
         assertEq(_oldLogicLiquidity(_spot()), 0, "same starting point as the regression test");
 
         vm.recordLogs();
-        PeriodRecord memory r = vault.settlePeriod();
+        PeriodRecord memory r = _settle();
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         (bool swapped, bool zeroForOne, uint256 amountIn, uint256 amountOut) = _swapped(logs);
@@ -138,7 +138,7 @@ contract T21BenchmarkStarvationTest is HoldfastFixture {
 
         // Period 1: the move continues. The benchmark, now centred near +5%, is one-sided again and must rebalance again.
         _moveAndFreeze(up8);
-        PeriodRecord memory r1 = vault.settlePeriod();
+        PeriodRecord memory r1 = _settle();
         assertGt(_benchLiquidity(), 0, "period 1 redeployed");
         assertLt(_idleShareBps(_spot()), 100, "period 1: idle < 1%");
         assertGt(r1.b0Quote, 0);
@@ -165,10 +165,83 @@ contract T21BenchmarkStarvationTest is HoldfastFixture {
         _setUpSeededWithBondAndReference(0);
         _moveAndFreeze(up5);
         vault.settlePeriod();
-        (,,,, uint256 b0) = vault.ledger();
+        (,,,, uint256 b0) = lens.ledger();
         _chop(4, 5e18);
         PeriodRecord memory r = _closePeriod();
         assertGt(r.b1Quote, b0, "the redeployed benchmark earned fees");
+    }
+
+    // ─── the backstop (ADR-032a): a benchmark that could not be redeployed earns the curator no fee ──────────
+
+    /// @dev The reference pool is moved far from the oracle, so the re-centre swap is refused and the benchmark, which holds one
+    ///      token after the move, cannot be redeployed. The next period runs against a benchmark that earns nothing while the
+    ///      vault earns fees: the grade is positive, and without the backstop a bonded, liable curator would be paid for it.
+    function test_backstop_aFailedRedeploy_isReported_andNoFeeIsAttributedThatPeriod() public {
+        _setUpSeededWithBondAndReference(50e18);
+        (bool liable, bool eligible) = book.gradeFlags();
+        assertTrue(liable && eligible, "a bonded curator starts liable and fee-eligible");
+
+        // Period 0 ends after a one-directional move, with the reference pool unusable.
+        _moveMarketTo(up5);
+        _moveReferenceTo(TickMath.getSqrtPriceAtTick(1200));
+        _warpToPeriodEnd();
+        oracle.setPrice(up5);
+        _swapExactIn(true, 1e6);
+        oracle.setPrice(_spot());
+        vm.recordLogs();
+        vault.settlePeriod();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_skipReason(logs), uint8(SwapSkipReason.ReferenceDeviation), "the swap did not happen");
+        assertTrue(
+            _count(logs, IHoldfastVault.BenchmarkRedeployFailed.selector) == 1, "BenchmarkRedeployFailed emitted"
+        );
+        assertEq(_benchLiquidity(), 0, "the benchmark is starved");
+
+        (liable, eligible) = book.gradeFlags();
+        assertTrue(liable, "the curator is still liable for a loss");
+        assertFalse(eligible, "but earns no fee for the period the benchmark cannot grade");
+
+        // The period: the vault earns fees on round trips, the starved benchmark earns nothing.
+        _chop(10, 15e18);
+        PeriodRecord memory r = _closePeriod();
+        assertTrue(r.curatorLiable);
+        assertGt(r.gradeQuote, 0, "the grade is positive against a benchmark that earned nothing");
+        assertEq(r.feeQuote, 0, "T-21 backstop: no fee is attributed");
+        assertEq(r.escrowQuote, 0);
+        (,, uint256 e,,) = lens.ledger();
+        assertEq(e, 0, "nothing reached escrow");
+        _assertLedgerReconciles();
+    }
+
+    /// @dev The backstop does not outlive the failure: once a settlement can redeploy the benchmark, the next period is
+    ///      fee-eligible again.
+    function test_backstop_clearsAtTheNextSettlementThatRedeploys() public {
+        _setUpSeededWithBondAndReference(50e18);
+        _moveMarketTo(up5);
+        _moveReferenceTo(TickMath.getSqrtPriceAtTick(1200));
+        _warpToPeriodEnd();
+        oracle.setPrice(up5);
+        _swapExactIn(true, 1e6);
+        oracle.setPrice(_spot());
+        vault.settlePeriod();
+        (, bool eligible) = book.gradeFlags();
+        assertFalse(eligible);
+
+        // The reference pool is usable again; the benchmark, with all its value idle, is redeployed by the next settlement.
+        _moveReferenceTo(_spot());
+        _closePeriod();
+        assertGt(_benchLiquidity(), 0, "redeployed");
+        (, eligible) = book.gradeFlags();
+        assertTrue(eligible, "the next period is graded against a working benchmark and pays a fee");
+    }
+
+    function _count(
+        Vm.Log[] memory logs,
+        bytes32 selector
+    ) internal pure returns (uint256 n) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics[0] == selector) ++n;
+        }
     }
 
     // ─── every refusal skips, never reverts ──────────────────────────────────────────────────────

@@ -296,6 +296,11 @@ interface IHoldfastVault {
     ///        already passed or nothing filled, 4 nothing to swap, 5 the swap failed.
     event BenchmarkSwapSkipped(uint64 indexed periodIndex, uint8 reason);
 
+    /// @notice A settlement could not put any liquidity back into the benchmark, so the period it opens earns no performance
+    ///         fee (SECURITY.md T-21, ADR-032a). Skill-loss cover still applies.
+    /// @param periodIndex The period just settled.
+    event BenchmarkRedeployFailed(uint64 indexed periodIndex);
+
     /// @notice The guardian address was set.
     /// @param oldGuardian Previous guardian.
     /// @param newGuardian New guardian.
@@ -332,6 +337,12 @@ interface IHoldfastVault {
     /// @notice Caller is not the curator.
     /// @param caller The offending caller.
     error OnlyCurator(address caller);
+
+    /// @notice Only the book that owns the bucket (the flows book or the curator book) may call this (ADR-035).
+    error NotBook(address caller);
+
+    /// @notice The configured flows book does not name this vault as its vault (ADR-035).
+    error FlowsNotBound(address flows);
 
     /// @notice Caller is not the guardian.
     /// @param caller The offending caller.
@@ -554,6 +565,9 @@ interface IHoldfastVault {
     /// @notice The curator still has escrow or vested fees, so it cannot be replaced yet (ADR-033).
     error CuratorFeesOutstanding();
 
+    /// @notice I-13: the curator contract's books of the bond, escrow or vested balance differ from the vault's buckets (ADR-034).
+    error BooksMismatch();
+
     /// @notice There is no unaccounted balance to sweep.
     /// @param currency The currency.
     error NothingToSweep(Currency currency);
@@ -649,15 +663,6 @@ interface IHoldfastVault {
     /// @param currency The currency to sweep.
     function sweepUnaccounted(
         Currency currency
-    ) external;
-
-    /// @notice Replaces the curator; allowed only while `curatorActive == false` (SPEC.md §7.7).
-    /// @dev The previous curator's bond remains subject to `bondUnlockPeriods`.
-    /// @custom:access Owner only
-    /// @custom:emits CuratorReplaced
-    /// @param newCurator The new curator.
-    function replaceCurator(
-        address newCurator
     ) external;
 
     // ─── Guardian ─────────────────────────────────────────────────────────────────────────────────
@@ -767,42 +772,6 @@ interface IHoldfastVault {
     /// @custom:emits Rebalanced, KeeperRebalanced
     function keeperRebalance() external;
 
-    /// @notice Posts bond in token1 (SPEC.md §7.5).
-    /// @dev Pulls from `msg.sender`; anyone may post. Never blocked by pause.
-    /// @custom:access Anyone
-    /// @custom:emits BondPosted
-    /// @param amount1 Raw token1 units.
-    function postBond(
-        uint256 amount1
-    ) external;
-
-    /// @notice Requests a bond withdrawal, executable after `bondUnlockPeriods` settlements.
-    /// @dev Reverts `BondBelowMinimum` if the remainder is below `minBondBps x A` unless retiring.
-    /// @custom:access Curator only
-    /// @custom:emits BondWithdrawalRequested
-    /// @param amount1 Raw token1 units.
-    function requestBondWithdrawal(
-        uint256 amount1
-    ) external;
-
-    /// @notice Pays out a matured bond withdrawal to the curator; bond used for shortfalls during the
-    ///         delay is deducted first (SPEC.md §7.5).
-    /// @custom:access Curator only
-    /// @custom:emits BondWithdrawn
-    function executeBondWithdrawal() external;
-
-    /// @notice Sets `curatorActive = false` for future periods; liability for the running period is kept
-    ///         and the bond stays locked for `bondUnlockPeriods` more settlements (ADR-010).
-    /// @custom:access Curator only
-    /// @custom:emits CuratorRetired
-    function retire() external;
-
-    /// @notice Pays vested curator fees to the curator (SPEC.md §7.6).
-    /// @dev The recipient is always the curator; there is no recipient parameter (CLAUDE.md rule 7).
-    /// @custom:access Curator only
-    /// @custom:emits CuratorFeesClaimed
-    function claimCuratorFees() external;
-
     // ─── Permissionless ───────────────────────────────────────────────────────────────────────────
 
     /// @notice Settles the current period: grades the curator, applies escrow/bond, runs the tranche
@@ -854,11 +823,6 @@ interface IHoldfastVault {
 
     // ─── Views: SPEC.md §9 ────────────────────────────────────────────────────────────────────────
 
-    /// @notice The running period.
-    /// @return periodIndex Index of the running period (equals the open epoch index).
-    /// @return periodStart Unix timestamp at which it opened.
-    /// @return periodEnd Unix timestamp at which its boundary fires.
-    function currentPeriod() external view returns (uint64 periodIndex, uint64 periodStart, uint64 periodEnd);
 
     /// @notice Lifecycle state of the running period.
     function state() external view returns (PeriodState);
@@ -873,16 +837,6 @@ interface IHoldfastVault {
         view
         returns (uint256 vQuote, uint256 bQuote, uint256 aQuote, uint160 sqrtPriceX96);
 
-    /// @notice The ledger as of the last settlement.
-    /// @return stableQuote S, quote units.
-    /// @return activeQuote J, quote units.
-    /// @return escrowQuote E (unvested), quote units.
-    /// @return v0Quote V0, quote units.
-    /// @return b0Quote B0, quote units.
-    function ledger()
-        external
-        view
-        returns (uint256 stableQuote, uint256 activeQuote, uint256 escrowQuote, uint256 v0Quote, uint256 b0Quote);
 
     /// @notice Price per share of a tranche as of the last settlement.
     /// @dev Rounds down. Quote units per 1e18 shares, scaled by 1e18 (`PPS_SCALE`).

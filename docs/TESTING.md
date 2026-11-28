@@ -63,10 +63,12 @@ test/
 │   │   ├── TraderHandler.sol    ← random swaps incl. large price pushes
 │   │   ├── KeeperHandler.sol    ← settle / keeperRebalance at random times
 │   │   └── OracleHandler.sol    ← price moves, staleness, outages
+│   ├── CuratorInvariants.t.sol  ← M4 chaos suite: bond posts, requests, retire/replace, claims, random swaps (I-02, I-05, I-06)
+│   ├── GradingInvariants.t.sol  ← M4 graded-period suites (50-bond and thin-bond): losing, winning, passive and exhausted-bond periods
 │   ├── HoldfastInvariants.t.sol ← I-01 .. I-12 (M2: I-01, I-03, swap-path and donation guarantees; `handlers/PoolHandler.sol`)
 │   └── GhostLedger.sol          ← ghost variables mirroring expected claims
 ├── security/
-│   └── T-01_ExternalLiquidity.t.sol … T-19_UnsupportedTokens.t.sol   (one file per threat)
+│   └── T-01_ExternalLiquidity.t.sol … T-22_CuratorBookDesync.t.sol   (one file per threat)
 └── fork/
     ├── UnichainFork.t.sol       ← deploy against forked Unichain PoolManager, run a full period
     └── SwapReplay.t.sol         ← replays recorded swap sequence (analysis/data) through a Holdfast pool
@@ -118,6 +120,13 @@ One file per threat in `SECURITY.md §3`, named `T-XX_<Name>.t.sol`, each contai
   their own inputs and use `try` where reverts are expected).
 - `targetContract` only the handlers. Handlers call through real routers and the vault.
 - Ghost ledger tracks: total deposited/withdrawn per tranche, curator fees paid, bond slashed, to cross-check I-05/I-06.
+- **Reach is tested, not assumed (M4).** A passing invariant says nothing about branches the handlers never take: in
+  `CuratorInvariants` random swaps and seat changes leave almost every settlement un-graded or non-liable. The graded rules
+  therefore live in `GradingInvariants` (`handlers/PeriodScenarioHandler.sol`: in-range chop for a losing grade, bounded
+  moves for a winning one, heavy chop for a loss larger than a thin bond, rare retire and replace-and-rebond), which checks every
+  settlement against its own record and counts each branch it takes. `make invariant-reach` reads the counters of the final run of each suite (forge prints
+  only that run's `afterInvariant` logs, so the counts are a lower bound) and fails if a required branch (negative and positive grade, fee, non-liable period, bond cover, escrow cover, exhausted bond,
+  vest) was never reached.
 - `afterInvariant()` performs a final settlement + all claims and asserts nothing is stuck and
   I-01 balances reconcile to zero dust beyond documented ε.
 
@@ -150,6 +159,12 @@ One file per threat in `SECURITY.md §3`, named `T-XX_<Name>.t.sol`, each contai
 Per-function gas for the libraries is written by `test/unit/LibraryGas.t.sol` (`vm.snapshotGasLastCall`) to
 `snapshots/<Library>.json`; `Baseline.json` holds the cost of an empty external call, to subtract. The gas test is
 excluded from `make coverage` because instrumented gas differs.
+
+**Invariant suites are excluded from `.gas-snapshot`** (`--no-match-test "invariant_"` in `make snapshot` and
+`snapshot-check`). For an invariant test forge records only `runs`, `calls` and `reverts`, not gas, so there is no regression
+signal to protect, and a check would re-run 256 x 500 (about 8 minutes) on every commit. The handler gas that matters is covered
+by the unit gas tests above. Invariant regressions are caught by the invariant gate itself (0 failures at 256 x 500) and, for
+reach, by `make invariant-reach`.
 
 Coverage command: `forge coverage --ir-minimum --report lcov --no-match-path "test/fork/*"`.
 

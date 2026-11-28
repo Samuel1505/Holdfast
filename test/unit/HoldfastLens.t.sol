@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {Test} from "forge-std/Test.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
 import {HoldfastLens} from "src/HoldfastLens.sol";
+import {HoldfastCurator} from "src/HoldfastCurator.sol";
 import {IExtsload} from "src/interfaces/IExtsload.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {
@@ -18,7 +19,8 @@ import {
     PairAmounts,
     Params,
     PeriodRecord,
-    ReferencePool
+    ReferencePool,
+    SettlementRecord
 } from "src/types/HoldfastTypes.sol";
 import {HoldfastFixture} from "../utils/HoldfastFixture.sol";
 
@@ -26,61 +28,56 @@ import {HoldfastFixture} from "../utils/HoldfastFixture.sol";
 ///         packing. Decoding it with the lens, with a distinct value in every field, proves each byte offset in the lens.
 ///         The slot numbers are tied to the real vault by `HoldfastLensVaultTest` below.
 contract LayoutMirror is IExtsload {
-    // slots 0..5: Ownable2Step (2), then the period fields of `HoldfastVault` (slot 1 holds `_pendingOwner`, `state`, `periodIndex`)
+    // slots 0..4: Ownable2Step (2), then the period fields of `HoldfastVault` (slot 1 holds `_pendingOwner`, `state`, `periodIndex`)
     uint256 private _s0;
     uint256 private _s1;
     uint256 private _s2;
     uint256 private _s3;
     uint256 private _s4;
-    uint256 private _s5;
-    LedgerBuckets private buckets_; // slots 6..13
-    uint256[5] private _ledger; // slots 14..18
-    Params private params_; // 19..21
-    CuratorPolicy private policy_; // 22
-    FrozenQuantities private frozen_; // 23..30
-    mapping(uint64 => PeriodRecord) private records_; // 31
-    CuratorState private cs_; // 32
-    BondWithdrawal private bw_; // 33..34
-    ReferencePool private ref_; // 35
-    uint256 private requiredBond_; // 36
+    LedgerBuckets private buckets_; // slots 5..12
+    uint256[5] private _ledger; // slots 13..17
+    Params private params_; // 18..20
+    FrozenQuantities private frozen_; // 21..28
+    mapping(uint64 => PeriodRecord) private records_; // 29
+    ReferencePool private ref_; // 30
 
     address public token0 = address(0xA0);
     address public token1 = address(0xA1);
 
-    function setCurator(
-        address c
+    /// @dev The curator contract the lens reads; settable so each test builds the book it needs with this mirror as its vault.
+    address public curatorBook;
+
+    function setBook(
+        address b
     ) external {
-        _s5 = uint256(uint160(c));
+        curatorBook = b;
     }
 
-    function setEscrow(
-        uint256 e
-    ) external {
-        _ledger[2] = e;
+    /// @dev The running period the book dates a withdrawal with.
+    function periodIndex() external pure returns (uint64) {
+        return 3;
     }
 
-    function setCuratorState(
-        CuratorState memory c
-    ) external {
-        cs_ = c;
+    function owner() external pure returns (address) {
+        return address(0);
     }
 
-    function setBondWithdrawal(
-        BondWithdrawal memory w
+    /// @dev Acts as the vault toward the book: only the vault may call its recording functions.
+    function callBook(
+        bytes calldata data
     ) external {
-        bw_ = w;
+        (bool ok, bytes memory ret) = curatorBook.call(data);
+        if (!ok) {
+            assembly ("memory-safe") {
+                revert(add(ret, 0x20), mload(ret))
+            }
+        }
     }
 
     function setReference(
         ReferencePool memory r
     ) external {
         ref_ = r;
-    }
-
-    function setRequiredBond(
-        uint256 r
-    ) external {
-        requiredBond_ = r;
     }
 
     function setBuckets(
@@ -93,12 +90,6 @@ contract LayoutMirror is IExtsload {
         Params memory p
     ) external {
         params_ = p;
-    }
-
-    function setPolicy(
-        CuratorPolicy memory p
-    ) external {
-        policy_ = p;
     }
 
     function setFrozen(
@@ -166,6 +157,15 @@ contract HoldfastLensLayoutTest is Test {
         assertEq(abi.encode(got), abi.encode(p));
     }
 
+    /// @dev A lens over a mirror whose curator contract is a real `HoldfastCurator` with `policy` and `curator`, the mirror being its vault.
+    function _withBook(
+        CuratorPolicy memory policy,
+        address curator
+    ) internal returns (HoldfastLens l) {
+        mirror.setBook(address(new HoldfastCurator(address(mirror), curator, policy)));
+        l = new HoldfastLens(address(mirror));
+    }
+
     function test_policy_everyFieldDecoded() public {
         CuratorPolicy memory p = CuratorPolicy({
             minWidthTicks: 0x010203,
@@ -174,8 +174,7 @@ contract HoldfastLensLayoutTest is Test {
             keeperDelaySeconds: 0x0A0B0C0D,
             requireInRange: true
         });
-        mirror.setPolicy(p);
-        assertEq(abi.encode(lens.policy()), abi.encode(p));
+        assertEq(abi.encode(_withBook(p, address(0xC0FFEE)).policy()), abi.encode(p));
     }
 
     function test_buckets_everyFieldDecoded() public {
@@ -252,57 +251,62 @@ contract HoldfastLensLayoutTest is Test {
     }
 
     function test_bondInfo_everyFieldDecoded() public {
-        LedgerBuckets memory b;
-        b.bond1 = 81;
-        mirror.setBuckets(b);
-        mirror.setBondWithdrawal(
-            BondWithdrawal({to: address(0xCAFE), readyPeriodIndex: 0x0102030405060708, amount1: 0x0a0b0c0d0e0f1011})
+        CuratorPolicy memory pol;
+        HoldfastLens l = _withBook(pol, address(0xC0FFEE));
+        Params memory p;
+        p.bondUnlockPeriods = 0x0F;
+        mirror.setParams(p);
+        vm.store(mirror.curatorBook(), bytes32(uint256(5)), bytes32(uint256(500))); // the book's `_bond1`
+        mirror.callBook(abi.encodeCall(HoldfastCurator.recordSeed, (99)));
+        HoldfastCurator book = HoldfastCurator(mirror.curatorBook());
+        vm.prank(address(0xC0FFEE));
+        book.requestBondWithdrawal(7);
+        BondInfo memory got = l.bondInfo();
+        assertEq(got.bond1, 500);
+        assertEq(got.pendingWithdrawal1, 7);
+        assertEq(
+            got.withdrawalReadyPeriodIndex, 3 + 0x0F, "periodIndex 3 plus the unlock period read from the params slot"
         );
-        mirror.setRequiredBond(99);
-        BondInfo memory got = lens.bondInfo();
-        assertEq(got.bond1, 81);
-        assertEq(got.pendingWithdrawal1, 0x0a0b0c0d0e0f1011);
-        assertEq(got.withdrawalReadyPeriodIndex, 0x0102030405060708);
         assertEq(got.requiredBond1, 99);
     }
 
     function test_curatorInfo_everyFieldDecoded() public {
-        mirror.setCurator(address(0xC0FFEE));
-        mirror.setCuratorState(
-            CuratorState({
-                periodCurator: address(0xBEEF),
-                active: true,
-                retired: true,
-                liable: true,
-                lastRebalanceAt: 0x0102030405060708
-            })
+        CuratorPolicy memory pol;
+        address c = address(0xC0FFEE);
+        HoldfastLens l = _withBook(pol, c);
+        vm.store(mirror.curatorBook(), bytes32(uint256(5)), bytes32(uint256(500))); // the book's `_bond1`
+        mirror.callBook(
+            abi.encodeCall(
+                HoldfastCurator.recordSettlement,
+                (SettlementRecord({
+                        periodIndex: 0,
+                        coverBond1: 0,
+                        coverEscrowQuote: 0,
+                        vestQuote: 0,
+                        feeQuote: 51,
+                        vested0: 61,
+                        vested1: 62,
+                        requiredBond1: 99,
+                        benchRedeployFailed: false
+                    }))
+            )
         );
-        LedgerBuckets memory b;
-        b.curatorPayable = PairAmounts(61, 62);
-        mirror.setBuckets(b);
-        mirror.setEscrow(51);
-        CuratorInfo memory c = lens.curatorInfo();
-        assertEq(c.curator, address(0xC0FFEE));
-        assertTrue(c.active);
-        assertTrue(c.retired);
-        assertTrue(c.liableThisPeriod);
-        assertEq(c.lastRebalanceAt, 0x0102030405060708);
-        assertEq(c.payable0, 61);
-        assertEq(c.payable1, 62);
-        assertEq(c.escrowQuote, 51);
-    }
+        CuratorInfo memory got = l.curatorInfo();
+        assertEq(got.curator, c);
+        assertTrue(got.active);
+        assertFalse(got.retired);
+        assertTrue(got.liableThisPeriod);
+        assertEq(got.payable0, 61);
+        assertEq(got.payable1, 62);
+        assertEq(got.escrowQuote, 51);
 
-    function test_curatorInfo_flagsAreIndependent() public {
-        mirror.setCurator(address(0xC0FFEE));
-        mirror.setCuratorState(
-            CuratorState({
-                periodCurator: address(0xBEEF), active: false, retired: true, liable: false, lastRebalanceAt: 0
-            })
-        );
-        CuratorInfo memory c = lens.curatorInfo();
-        assertFalse(c.active);
-        assertTrue(c.retired);
-        assertFalse(c.liableThisPeriod);
+        HoldfastCurator book = HoldfastCurator(mirror.curatorBook());
+        vm.prank(c);
+        book.retire();
+        got = l.curatorInfo();
+        assertFalse(got.active, "retired is inactive at once");
+        assertTrue(got.retired);
+        assertTrue(got.liableThisPeriod, "ADR-010: liability is fixed at period open");
     }
 
     function test_referencePoolKey_decodedAndEmptyWhenUnset() public {
@@ -363,7 +367,7 @@ contract HoldfastLensVaultTest is HoldfastFixture {
         // Frozen quantities: the freeze event and the decoded slots agree.
         _warpToPeriodEnd();
         _syncOracleToSpot(); // after the warp: this period is longer than `maxOracleAge`
-        PeriodRecord memory r = vault.settlePeriod();
+        PeriodRecord memory r = _settle();
         PeriodRecord memory stored = lens.periodRecord(0);
         assertEq(abi.encode(stored), abi.encode(r), "record slot");
 

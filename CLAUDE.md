@@ -120,12 +120,16 @@ holdfast/
 ├── docs/                         ← all specifications (see §4)
 ├── src/
 │   ├── HoldfastHook.sol          ← v4 hook: permissions, gating, boundary snapshot trigger, range tracking
-│   ├── HoldfastVault.sol         ← custody, positions, ledger, settlement, tranches, curator, bond
+│   ├── HoldfastVault.sol         ← custody, positions, ERC-6909 ledger, settlement orchestration
+│   ├── HoldfastFlows.sol         ← epoch requests, waterfall, share pricing, claims; tranche-token minter
 │   ├── HoldfastSettlement.sol    ← stateless computation engine: grade, cover, plans, reconcile, record (ADR-031a)
+│   ├── HoldfastCurator.sol       ← stateful, non-custodial curator seat: bond/escrow books, policy, withdrawal timer (ADR-034)
 │   ├── HoldfastLens.sol          ← stateless struct views decoded from vault `extsload` (ADR-031a)
 │   ├── interfaces/
 │   │   ├── IHoldfastHook.sol
 │   │   ├── IHoldfastVault.sol
+│   │   ├── IHoldfastFlows.sol
+│   │   ├── IHoldfastCurator.sol
 │   │   ├── IHoldfastLens.sol
 │   │   ├── IHoldfastSettlement.sol
 │   │   ├── IPriceOracle.sol
@@ -141,10 +145,9 @@ holdfast/
 │   ├── types/
 │   │   └── HoldfastTypes.sol     ← enums & structs shared across contracts
 │   ├── tokens/
-│   │   └── TrancheToken.sol      ← ERC-20 share token (one instance per tranche), vault-only mint/burn
+│   │   └── TrancheToken.sol      ← ERC-20 share token (one instance per tranche), flows-book-only mint/burn
 │   └── oracle/
-│       ├── ChainlinkOracleAdapter.sol
-│       └── MockPriceOracle.sol   ← testnet/demo only; never referenced by production config
+│       └── MockPriceOracle.sol   ← tests and demo scripts only
 ├── script/
 │   ├── Deploy.s.sol
 │   ├── MineHookSalt.s.sol
@@ -182,8 +185,8 @@ Do not invent new top-level folders. If you need one, add an ADR.
 | `v4-core` | git submodule `lib/v4-core` |
 | `v4-periphery` | git submodule `lib/v4-periphery` (for `LiquidityAmounts`, test `HookMiner`) |
 | BaseHook | **OpenZeppelin `uniswap-hooks`** (`lib/uniswap-hooks/src/base/BaseHook.sol`). `v4-periphery` no longer ships `BaseHook`. |
-| OpenZeppelin | `openzeppelin-contracts` for ERC20, Ownable2Step, SafeERC20, SafeCast |
-| Chainlink | `AggregatorV3Interface` vendored as an interface only |
+| OpenZeppelin | `openzeppelin-contracts` for ERC20, Ownable, SafeERC20, SafeCast |
+| Chainlink | Not wired into this reduced build; a production oracle adapter remains future work |
 
 Reference commits observed while writing these docs (pin to these or newer, then record the exact
 commit in `docs/DECISIONS.md` ADR-014):
@@ -216,7 +219,7 @@ All commands go through the `Makefile` so humans, CI, and agents run the same th
 | `make snapshot-check` | fails on gas regressions > 2% |
 | `make fmt` / `make fmt-check` | `forge fmt` |
 | `make lint` | `forge lint` / solhint per CONVENTIONS |
-| `make anvil-demo` | local anvil + full demo scenario with time warps |
+| `make anvil-demo` | in-process demo script with time warps (does not start Anvil) |
 | `make deploy-sepolia` | Unichain Sepolia deploy + verify |
 | `make replay` | runs `analysis/` and prints the REPLAY.md table |
 
@@ -229,10 +232,9 @@ All commands go through the `Makefile` so humans, CI, and agents run the same th
 1. **The spec is the source of truth.** If the code must diverge from `SPEC.md`/`ACCOUNTING.md`,
    update the doc and write an ADR in the *same* change. Never leave them out of sync.
 2. **Never weaken an invariant or a test to make it pass.** A failing invariant is a bug report.
-3. **Withdrawals are never indefinitely blocked.** No pause, role, oracle failure, or curator state may
-   prevent a queued withdrawal from being processed at the next settlement, or within `maxOracleOutage`
-   under oracle failure. (Settlement must have an
-   oracle-free fallback path for this — see `SPEC.md §8.7`.)
+3. **Withdrawal liveness is a spec requirement, not yet met by this build.** The current reduced build
+   has no oracle-free degraded-settlement path; an unavailable oracle can block settlement and delay
+   queued withdrawals. Do not claim this invariant is satisfied until `SPEC.md §8.7` is implemented.
 4. **Swaps can never be bricked by Holdfast.** Hook callbacks on the swap path must not revert on
    oracle failure, staleness, or vault state. They do bounded, constant-time work. The single exception is
    `InsufficientGasForBoundary`, which depends only on the gas the swapper supplied (ADR-023).
@@ -241,9 +243,9 @@ All commands go through the `Makefile` so humans, CI, and agents run the same th
    benchmark honest.
 6. **The curator never chooses the benchmark.** Benchmark range is derived from the oracle price and
    an immutable width at each settlement.
-7. **The curator cannot move value out.** Curator powers are limited to choosing ranges (within
-   bounds) and executing oracle-bounded rebalance swaps. No function lets a curator transfer assets
-   anywhere except into the vault's own positions.
+7. **The curator cannot move depositor value out.** The curator chooses ranges only; the engine's
+   balancing swap is deterministic and oracle-bounded. The curator book can pay only its own matured
+   bond withdrawal and vested fees, never depositor assets or arbitrary recipients.
 8. **Rounding always favours the vault / residual claimant**, never the party being paid. Junior
    (ActiveLP) is the residual claimant that absorbs rounding dust so `S + J + E == A` holds exactly.
 9. **No addresses from memory.** PoolManager, tokens, oracles, and feeds come from
@@ -272,8 +274,8 @@ All commands go through the `Makefile` so humans, CI, and agents run the same th
                     │                                             │
             ┌───────┴────────┐   onBoundary() / ranges   ┌────────┴─────────┐   price   ┌──────────────┐
             │ HoldfastHook   │ ────────────────────────► │ HoldfastVault    │ ◄──────── │ IPriceOracle │
-            │ gating, period │ ◄──────────────────────── │ ledger, tranches │           └──────────────┘
-            │ boundary, TIR  │   setActiveRange/period   │ curator, bond    │
+            │ gating, period │ ◄──────────────────────── │ custody, ledger  │           └──────────────┘
+            │ boundary, TIR  │   setActiveRange/period   │ books: flows + curator
             └────────────────┘                           └──────────────────┘
                                                             ▲   ▲   ▲
                                          depositors ────────┘   │   └──────── keepers (settle, policy rebalance)
@@ -293,6 +295,10 @@ All commands go through the `Makefile` so humans, CI, and agents run the same th
    idle redeploy → open period `N+1`.
 
 Details: `docs/SPEC.md §5–§8`.
+
+The current reduced build has no keeper-rebalance, pause, timelocked parameter or reference-pool change,
+or oracle-free degraded-settlement path. Requests are accepted only while the period is `Open`. The
+reference pool is fixed at vault construction; see ADR-035 and `docs/SECURITY.md`.
 
 ---
 

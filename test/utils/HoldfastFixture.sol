@@ -23,6 +23,8 @@ import {IHoldfastVault} from "src/interfaces/IHoldfastVault.sol";
 import {HoldfastHook} from "src/HoldfastHook.sol";
 import {HoldfastVault} from "src/HoldfastVault.sol";
 import {HoldfastLens} from "src/HoldfastLens.sol";
+import {HoldfastCurator} from "src/HoldfastCurator.sol";
+import {HoldfastFlows} from "src/HoldfastFlows.sol";
 import {HoldfastSettlement} from "src/HoldfastSettlement.sol";
 import {MockPriceOracle} from "src/oracle/MockPriceOracle.sol";
 import {CuratorPolicy, Params, PeriodRecord, ReferencePool, VaultConfig} from "src/types/HoldfastTypes.sol";
@@ -47,6 +49,8 @@ abstract contract HoldfastFixture is Deployers {
     HoldfastHook internal hook;
     HoldfastVault internal vault;
     HoldfastLens internal lens;
+    HoldfastCurator internal book;
+    HoldfastFlows internal flows;
     IHoldfastSettlement internal settlement;
     PoolKey internal referenceKey;
     /// @dev The reference pool the next `_wire` configures at construction; none (`tickSpacing == 0`) by default.
@@ -114,7 +118,10 @@ abstract contract HoldfastFixture is Deployers {
     }
 
     /// @dev The default vault configuration for the current tokens, hook and oracle.
-    function _baseConfig() internal view returns (VaultConfig memory) {
+    function _baseConfig() internal returns (VaultConfig memory) {
+        // The flows book is deployed first, against the vault's predicted address (ADR-035): the next deployment from this
+        // contract is the vault.
+        flows = new HoldfastFlows(vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1), address(token1));
         return VaultConfig({
             poolManager: address(manager),
             hook: address(hook),
@@ -128,6 +135,7 @@ abstract contract HoldfastFixture is Deployers {
             owner: address(this),
             guardian: guardian,
             curator: curator,
+            flows: address(flows),
             minRequestQuote: 10 ** token1.decimals(),
             minBenchmarkLiquidity: 1,
             referencePool: referenceConfig
@@ -147,6 +155,7 @@ abstract contract HoldfastFixture is Deployers {
         VaultConfig memory cfg = _baseConfig();
         cfg.minBenchmarkLiquidity = minBenchmarkLiquidity_;
         vault = new HoldfastVault(cfg, params_, policy_);
+        book = HoldfastCurator(address(vault.curatorBook()));
         lens = new HoldfastLens(address(vault));
         hook.bindVault(address(vault));
 
@@ -273,14 +282,20 @@ abstract contract HoldfastFixture is Deployers {
     function _postBond(
         uint256 amount1
     ) internal {
-        vault.postBond(amount1);
+        book.postBond(amount1);
+    }
+
+    /// @dev Settles and returns the record of the period just closed, read through the lens (`settlePeriod` returns nothing, ADR-035).
+    function _settle() internal returns (PeriodRecord memory) {
+        vault.settlePeriod();
+        return lens.periodRecord(vault.periodIndex() - 1);
     }
 
     /// @dev Syncs the oracle to spot, moves to the period end and settles.
     function _closePeriod() internal returns (PeriodRecord memory) {
         _syncOracleToSpot();
         _warpToPeriodEnd();
-        return vault.settlePeriod();
+        return _settle();
     }
 
     /// @dev All stages with 18-decimal tokens at price 1.0, a reference pool configured at construction (no-hook, fee 500,
@@ -289,9 +304,19 @@ abstract contract HoldfastFixture is Deployers {
     function _setUpSeededWithBondAndReference(
         uint256 bond1
     ) internal {
+        _setUpSeededWithBondAndReference(bond1, 200);
+    }
+
+    /// @dev As above with the minimum bond set to `minBondBps` of `A` (PARAMETERS.md §2 allows 50 to 2000).
+    function _setUpSeededWithBondAndReference(
+        uint256 bond1,
+        uint16 minBondBps
+    ) internal {
         _deployManagerAndTokens(18, 18);
         referenceConfig = ReferencePool({hooks: address(0), fee: 500, tickSpacing: 10});
-        _wire(0, _defaultParams(18), _defaultPolicy(), 1);
+        Params memory p = _defaultParams(18);
+        p.minBondBps = minBondBps;
+        _wire(0, p, _defaultPolicy(), 1);
         _initializePool(0);
         if (bond1 != 0) _postBond(bond1);
         _seed(1000e18, 1000e18);

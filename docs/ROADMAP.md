@@ -83,34 +83,48 @@ library, never in the vault.
 - [x] Escrow accrue / claw / vest / `claimCuratorFees`.
 - [x] Bond post / cover / delayed withdrawal / retire / replace; `curatorActive` and `curatorLiable` logic.
 - [x] Tests: Examples 1-3 (verbatim at the engine, as relations through real settlements); T-10, T-11, T-21; I-02, I-05, I-06.
-- [ ] Open, blocks M5: ADR-034. The vault is 24,467 B of 24,576 B (engine 9,362 B, lens 6,475 B); M5-M8 cannot fit without a
-      further split. Invariants were run at 50 x 100 locally; the 256 x 500 gate is still to run.
+- [x] ADR-032a backstop: `BenchmarkRedeployFailed` and no fee in a period opened on a failed benchmark redeploy; two T-21 tests,
+      mutation-checked.
+- [x] ADR-034: `HoldfastCurator` (stateful, non-custodial, no delegatecall, immutable address, no setter); vault re-validates
+      `S + J + E == A` and I-13 before commit; T-22 and the I-13 invariant; mutation-checked (re-validation removed: 4 + 1 tests fail).
+- [x] Invariants at 256 x 500, 0 failures, with a bonded, liable curator: `CuratorInvariants` (chaos), `GradingInvariants` and
+      `GradingInvariantsThinBond` (graded periods; every branch reached, `make invariant-reach`). Invariant suites are not in
+      `.gas-snapshot` (TESTING.md §8).
+- [x] Size gate resolved for the reduced M5–M7 build by ADR-035: the flows book owns epoch logic and tranche tokens,
+      the engine/lens read fixed vault slots, and bond/fee entry points live on the curator book. Final vault runtime size:
+      24,563 B (13 B margin); any further vault change requires a matching cut.
 
-## M5 — Tranches and waterfall
+## M5 — Tranches and waterfall (reduced implementation)
 
 **Implements:** `SPEC.md §3.3, §8.4`; `ACCOUNTING.md §6, §9.2`.
 
-- [ ] `TrancheToken` ×2; vault-only mint/burn.
-- [ ] Waterfall wired into settlement; reconciliation with ActiveLP residual; `RoundingShortfall` event.
-- [ ] Tests: Examples 2 and 4 through real settlements; I-02, I-04, I-10.
+- [x] `TrancheToken` ×2; only `HoldfastFlows` can mint or burn.
+- [x] Waterfall wired into settlement; ActiveLP is the residual claimant; `S + J + E == A` checked after settlement.
+- [x] Integration tests for the waterfall and tranche accounting (`test/integration/Flows.t.sol`); grading and curator
+      book invariants pass in `make test-invariant`.
+- [ ] Full original milestone acceptance, including all worked examples and threat/invariant coverage, remains open.
 
-## M6 — Epoch flows
+## M6 — Epoch flows (reduced implementation)
 
-**Implements:** `SPEC.md §6, §8.5–8.7`; `ACCOUNTING.md §8`.
+**Implements:** deposits, withdrawals, claims, refunds and in-kind settlement from `SPEC.md §6, §8.5–8.6`;
+the degraded-settlement behavior in §8.7 is not implemented.
 
-- [ ] `requestDeposit` / `cancelDeposit` / `requestWithdraw` / `cancelWithdraw` / `claim`.
-- [ ] Outflows (pro-rata liquidity + idle), inflows (fill ratio, min junior), refunds.
-- [ ] Degraded settlement path.
-- [ ] Tests: Example 5; T-08, T-09, T-13, T-14, T-15, T-19; I-08, I-12; integration Lifecycle, Tranches, Degraded.
+- [x] `requestDeposit` / `cancelDeposit` / `requestWithdraw` / `cancelWithdraw` / `claim`, in `HoldfastFlows`.
+- [x] Pro-rata in-kind outflows, fill ratio, StableLP deposit cap/refunds, and epoch claims.
+- [x] Integration coverage in `test/integration/Flows.t.sol`; requests are accepted only while the period is `Open`.
+- [ ] Degraded settlement and the oracle-independent withdrawal-liveness guarantee.
+- [ ] Full original threat/invariant coverage. No minimum request size or TVL cap is enforced on user requests.
 
-## M7 — Curator and keeper rebalancing
+## M7 — Curator rebalancing (reduced implementation)
 
-**Implements:** `SPEC.md §7.1–7.4`; `V4_INTEGRATION.md §6.2`; `ACCOUNTING.md §7, §10`.
+**Implements:** bounded curator range selection and deterministic reference-pool inventory balancing from
+`SPEC.md §7.2–7.3`; keeper rebalance and owner policy changes are not implemented.
 
-- [ ] `setPolicy` (queued), `rebalance` with all checks, reference-pool swap inside unlock.
-- [ ] `keeperRebalance` with `keeperDelaySeconds`, passive mode.
-- [ ] Owner `queueReferencePool` / `applyReferencePool`.
-- [ ] Tests: T-06, T-16; integration Rebalance, KeeperRebalance; I-07, I-11.
+- [x] `rebalance(lower, upper)` with curator authorization, cooldown, oracle/spot checks, aligned bounded ranges, and
+      deterministic reference-pool swap inside one unlock.
+- [x] Integration coverage in `test/integration/Rebalance.t.sol`, including the winning and losing demo periods.
+- [ ] `keeperRebalance`, curator-configurable swaps/deadlines/counters, and timelocked reference-pool changes.
+- [ ] Full original threat/invariant coverage. The reference pool is fixed at construction.
 
 ## M8 — Hardening
 
@@ -127,10 +141,11 @@ library, never in the vault.
 
 **Implements:** `DEPLOYMENT.md`, `DEMO.md §2–4`.
 
-- [ ] `MineHookSalt.s.sol`, `Deploy.s.sol`, `Demo.s.sol`, keeper script.
-- [ ] `make anvil-demo` runs all three scenarios end to end with warps and prints a summary table.
-- [ ] Deployed and verified on Unichain Sepolia; `deployments/unichain-sepolia.json` committed;
-      addresses + tx hashes recorded in `DEPLOYMENT.md §7`.
+- [x] `MineHookSalt.s.sol`, `Deploy.s.sol`, `Demo.s.sol`, `Verify.s.sol`, and settlement-only keeper script are present.
+- [x] `make anvil-demo` runs all three in-process scenarios with time warps and asserts the grade and ledger outcomes.
+- [x] Deployed on Unichain Sepolia; all 13 deployment contracts have Sourcify full matches; addresses
+      and tx hashes are recorded in `DEPLOYMENT.md §7` and the local deployment manifest.
+- [ ] `deployments/unichain-sepolia.json` committed (the current workspace is not a Git repository).
 - [ ] Three scenarios executed on Sepolia, tx hashes recorded in `DEMO.md §5`.
 - [ ] Fork tests passing (`make test-fork`).
 

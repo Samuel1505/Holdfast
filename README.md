@@ -10,11 +10,12 @@ Curators are paid only for beating the position they were handed.
 
 ## Why
 
-Managed liquidity vaults charge 10–20% of gross fees whether or not the manager helped. In a replay of one
-week of real Unichain ETH/USDC swaps, a ±1% position re-centred on every range exit earned **$13.08 in fees per
-$100** but left the depositor at **−$3.19** after a 15% manager fee. Left untouched, the same position ended at
-**+$3.05**. A fee on gross fees pays the most to the rule that did the worst
-([evidence & method](docs/REPLAY.md)).
+Managed liquidity vaults charge 10–20% of gross fees whether or not the manager helped. An **illustrative,
+project-provided replay** reports that over one week of Unichain ETH/USDC swaps, a ±1% position re-centred on
+every range exit earned **$13.08 in fees per $100** but left the depositor at **−$3.19** after a 15% manager
+fee; left untouched, it ended at **+$3.05**. These figures are not independently verified or currently
+reproducible from this repository: the source data, pool ID and analysis implementation are absent
+([caveats](docs/REPLAY.md)).
 
 ## What
 
@@ -41,7 +42,7 @@ $100** but left the depositor at **−$3.19** after a 15% manager fee. Left unto
 | `beforeDonate` | always reverts → benchmark can't be gifted fees |
 | position `salt` | vault and benchmark positions, same owner, same pool, same fee growth |
 | `beforeSwap` | first swap after the period boundary freezes the period's quantities before its own fees land |
-| `afterSwap` | O(1) time-in-range tracking; drives keeper eligibility |
+| `afterSwap` | O(1) time-in-range tracking |
 | flash accounting | rebalance = remove → reference-pool swap → add → settle net, in one unlock |
 | ERC-6909 | idle balances, queues, escrow, bond all held as claims inside the PoolManager |
 | `BeforeSwapDelta` | **not used, deliberately** — Holdfast never alters swap pricing or skims traders |
@@ -57,8 +58,11 @@ $100** but left the depositor at **−$3.19** after a 15% manager fee. Left unto
 make install
 make build
 make test
-make anvil-demo     # three graded periods: curator wins, curator loses (bond pays), market drop
+make anvil-demo     # in-process script: curator wins, curator loses (bond pays), market drop
 ```
+
+`make anvil-demo` uses a local PoolManager created inside the Forge script simulation and time warps; it
+does not launch Anvil or broadcast transactions.
 
 ## Security
 
@@ -67,4 +71,18 @@ Threat model, invariants, and the test proving each mitigation: [`docs/SECURITY.
 ## Deployments
 
 Unichain Sepolia addresses and demo transactions: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) §7,
-[`docs/DEMO.md`](docs/DEMO.md) §5.
+[`docs/DEMO.md`](docs/DEMO.md) §5. A demo-only deployment is live and its 13 contracts have Sourcify
+full matches; live A/B/C scenario transactions have not been recorded.
+
+## Known limitations
+
+- The deployment and demo scripts use mock tokens and a mock oracle. They are demonstration-only, even
+  when connected to the Sepolia PoolManager; no production oracle/token configuration is implemented.
+- The reference pool is fixed at vault construction. If it is unusable, the remedy is a new vault.
+- Keeper rebalance, pause, timelocked parameter/oracle updates, unaccounted-claim sweep, and
+  oracle-free degraded settlement are not implemented. Oracle failure can delay settlement and queued
+  withdrawals. Requests are accepted only while the period is `Open`.
+- User flows have no minimum request size or TVL cap. The vault runtime is 24,563 bytes, only 13 bytes
+  below EIP-170.
+- The replay figures are illustrative only; `make replay` is not implemented. The dashboard and
+  `analysis/` implementation are also out of scope.

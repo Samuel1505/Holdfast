@@ -53,6 +53,10 @@ test-invariant: export FOUNDRY_PROFILE = invariant
 test-invariant: ## Invariant suites at 256 runs x 500 depth (profile "invariant")
 	$(call run_suite,invariant,test/invariant,)
 
+.PHONY: invariant-reach
+invariant-reach: ## Prove the graded-period invariant suites reach every grading, escrow and bond-cover branch (TESTING.md §6)
+	script/ci/invariant_reach.sh
+
 .PHONY: invariant-fast
 invariant-fast: export FOUNDRY_PROFILE = invariant
 invariant-fast: export FOUNDRY_INVARIANT_RUNS = 50
@@ -97,17 +101,27 @@ fmt-check: ## Fail if formatting differs
 lint: ## forge lint (CONVENTIONS.md)
 	$(FORGE) lint
 
-# ─── Deploy and demo (config-checked; bodies land in M9/M10) ─────────────────────────────────────────────────────────────────────
+# ─── Deploy and demo ──────────────────────────────────────────────────────────────────────────────
 
 .PHONY: anvil-demo
-anvil-demo: ## Local anvil + three demo scenarios — implemented in M9
-	script/ci/check-config.sh script/config/anvil.json
-	@echo "anvil-demo: not implemented until M9 (docs/ROADMAP.md)"
+anvil-demo: ## Run the three in-process demo scenarios with time warps
+	$(FORGE) script script/Demo.s.sol:Demo
 
-.PHONY: deploy-sepolia
-deploy-sepolia: ## Unichain Sepolia deploy + verify — implemented in M9
+.PHONY: deploy-sepolia verify-sepolia
+deploy-sepolia: ## Deploy the mock-token demo protocol to Unichain Sepolia
 	script/ci/check-config.sh script/config/unichain-sepolia.json
-	@echo "deploy-sepolia: not implemented until M9 (docs/ROADMAP.md)"
+	@test -n "$$UNICHAIN_SEPOLIA_RPC_URL" || { echo "UNICHAIN_SEPOLIA_RPC_URL must be exported" >&2; exit 1; }
+	@test ! -e deployments/unichain-sepolia.json || { echo "deployments/unichain-sepolia.json already exists; refusing duplicate deployment (use make verify-sepolia)" >&2; exit 1; }
+	@mkdir -p deployments
+	HOLDFAST_CHAIN=unichain-sepolia $(FORGE) script script/Deploy.s.sol:Deploy --rpc-url "$$UNICHAIN_SEPOLIA_RPC_URL" --broadcast --slow
+	$(MAKE) verify-sepolia
+
+verify-sepolia: ## Run deployment invariants and verify all deployment contracts on Sourcify
+	script/ci/check-config.sh script/config/unichain-sepolia.json
+	@test -n "$$UNICHAIN_SEPOLIA_RPC_URL" || { echo "UNICHAIN_SEPOLIA_RPC_URL must be exported" >&2; exit 1; }
+	@test -f deployments/unichain-sepolia.json || { echo "deployment manifest is missing; run make deploy-sepolia first" >&2; exit 1; }
+	HOLDFAST_CHAIN=unichain-sepolia $(FORGE) script script/Verify.s.sol:Verify --rpc-url "$$UNICHAIN_SEPOLIA_RPC_URL"
+	HOLDFAST_CHAIN=unichain-sepolia $(FORGE) script script/Deploy.s.sol:Deploy --rpc-url "$$UNICHAIN_SEPOLIA_RPC_URL" --broadcast --resume --verify --verifier sourcify
 
 .PHONY: replay
 replay: ## Reproduce the docs/REPLAY.md table — implemented in M10

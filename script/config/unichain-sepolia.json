@@ -1,6 +1,6 @@
 {
   "chainId": 1301,
-  "poolManager": null,
+  "poolManager": "0x00B036B58a818B1BC34d502D3fE730Db729e62AC",
   "create2Deployer": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
   "token0": null,
   "token1": null,
@@ -36,7 +36,7 @@
     "maxOracleDeviationBps": 50,
     "maxSwapBps": 5000,
     "maxSwapSlippageBps": 30,
-    "rebalanceCooldown": 900,
+    "rebalanceCooldown": 0,
     "paramDelay": 0
   },
   "roles": {
@@ -45,8 +45,9 @@
     "curator": null
   },
   "seed": {
-    "amount0": null,
-    "amount1": null
+    "amount0": "1000000000000000000000",
+    "amount1": "1000000000000000000000"
   },
-  "bond": null
+  "bond": "100000000000000000000",
+  "referenceLiquidity": "1000000000000000000000000"
 }

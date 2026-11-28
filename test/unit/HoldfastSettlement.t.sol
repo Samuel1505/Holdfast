@@ -19,8 +19,6 @@ import {
     GradeResult,
     LedgerState,
     PairAmounts,
-    SeedInput,
-    SeedPlan,
     SettleInput,
     SwapSkipReason
 } from "src/types/HoldfastTypes.sol";
@@ -306,28 +304,10 @@ contract HoldfastSettlementTest is Test {
         engine.planSettle(i);
     }
 
-    function test_planSeed_splitsTheContributionAndSizesBothPositions() public view {
-        SeedInput memory i = SeedInput({
-            amount0: 1000e18,
-            amount1: 1000e18,
-            oracleSqrtPriceX96: P,
-            spotSqrtPriceX96: P,
-            tickSpacing: 60,
-            benchmarkHalfWidthTicks: 120,
-            keeperHalfWidthTicks: 600,
-            benchmarkBps: 10,
-            maxOracleDeviationBps: 50,
-            minRequestQuote: 1e18,
-            minBenchmarkLiquidity: 1
-        });
-        SeedPlan memory p = engine.planSeed(i);
-        assertEq(p.benchAmount0, 1e18, "0.1% to the benchmark");
-        assertEq(p.strategyAmount0, 999e18);
-        assertEq(p.benchLower, -120);
-        assertEq(p.vaultLower, -600);
-        assertGt(p.vaultLiquidity, 0);
-        assertGt(p.benchLiquidity, p.benchLiquidity / 2);
-        assertEq(p.payer, address(0), "the vault fills the payer");
+    function test_centredRange_isTheKeeperRange() public view {
+        (int24 lo, int24 hi) = engine.centredRange(P, 60, 600);
+        assertEq(lo, -600);
+        assertEq(hi, 600);
     }
 
     // ─── benchmark inventory swap (ADR-032) ──────────────────────────────────────────────────────

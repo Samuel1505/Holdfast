@@ -21,7 +21,7 @@ contract HoldfastVaultBondTest is HoldfastFixture {
     function _setUpWithBond() internal {
         _deployProtocol(18, 18, 0);
         _initializePool(0);
-        vault.postBond(BOND);
+        book.postBond(BOND);
         _seed(1000e18, 1000e18);
         token1.mint(curator, 1000e18);
     }
@@ -34,9 +34,9 @@ contract HoldfastVaultBondTest is HoldfastFixture {
 
     function test_postBond_beforeSeed_isAllowed_andParksAClaim() public {
         _deployProtocol(18, 18, 0);
-        vm.expectEmit(true, false, false, true, address(vault));
+        vm.expectEmit(true, false, false, true, address(book));
         emit IHoldfastVault.BondPosted(address(this), 7e18, 7e18);
-        vault.postBond(7e18);
+        book.postBond(7e18);
         assertEq(lens.bondInfo().bond1, 7e18);
         assertEq(manager.balanceOf(address(vault), currency1Id()), 7e18);
         _assertLedgerReconciles();
@@ -48,7 +48,7 @@ contract HoldfastVaultBondTest is HoldfastFixture {
         token1.mint(stranger, 3e18);
         vm.startPrank(stranger);
         token1.approve(address(vault), 3e18);
-        vault.postBond(3e18);
+        book.postBond(3e18);
         vm.stopPrank();
         assertEq(lens.bondInfo().bond1, BOND + 3e18);
         _assertLedgerReconciles();
@@ -57,14 +57,14 @@ contract HoldfastVaultBondTest is HoldfastFixture {
     function test_postBond_zero_reverts() public {
         _deployProtocol(18, 18, 0);
         vm.expectRevert(IHoldfastVault.ZeroAmount.selector);
-        vault.postBond(0);
+        book.postBond(0);
     }
 
     function test_postBond_withoutApproval_reverts() public {
         _deployProtocol(18, 18, 0);
         vm.prank(stranger);
         vm.expectRevert();
-        vault.postBond(1e18);
+        book.postBond(1e18);
     }
 
     // ─── curatorActive at seed ───────────────────────────────────────────────────────────────────
@@ -89,7 +89,7 @@ contract HoldfastVaultBondTest is HoldfastFixture {
     function test_seed_bondJustBelowMinimum_isInactive() public {
         _deployProtocol(18, 18, 0);
         _initializePool(0);
-        vault.postBond(39e18);
+        book.postBond(39e18);
         _seed(1000e18, 1000e18);
         assertFalse(lens.curatorInfo().active);
     }
@@ -99,21 +99,21 @@ contract HoldfastVaultBondTest is HoldfastFixture {
     function test_request_onlyCurator() public {
         _setUpWithBond();
         vm.expectRevert(abi.encodeWithSelector(IHoldfastVault.OnlyCurator.selector, address(this)));
-        vault.requestBondWithdrawal(1e18);
+        book.requestBondWithdrawal(1e18);
     }
 
     function test_request_zero_reverts() public {
         _setUpWithBond();
         _asCurator();
         vm.expectRevert(IHoldfastVault.ZeroAmount.selector);
-        vault.requestBondWithdrawal(0);
+        book.requestBondWithdrawal(0);
     }
 
     function test_request_moreThanBond_reverts() public {
         _setUpWithBond();
         _asCurator();
         vm.expectRevert(abi.encodeWithSelector(IHoldfastVault.InsufficientBond.selector, BOND + 1, BOND));
-        vault.requestBondWithdrawal(BOND + 1);
+        book.requestBondWithdrawal(BOND + 1);
     }
 
     function test_request_leavingLessThanRequired_reverts() public {
@@ -123,20 +123,20 @@ contract HoldfastVaultBondTest is HoldfastFixture {
         vm.expectRevert(
             abi.encodeWithSelector(IHoldfastVault.BondBelowMinimum.selector, 39e18, lens.bondInfo().requiredBond1)
         );
-        vault.requestBondWithdrawal(11e18);
+        book.requestBondWithdrawal(11e18);
     }
 
     function test_request_recordsReadyIndex_andBlocksASecond() public {
         _setUpWithBond();
         _asCurator();
-        vm.expectEmit(false, false, false, true, address(vault));
+        vm.expectEmit(false, false, false, true, address(book));
         emit IHoldfastVault.BondWithdrawalRequested(5e18, 2);
-        vault.requestBondWithdrawal(5e18);
+        book.requestBondWithdrawal(5e18);
         BondInfo memory b = lens.bondInfo();
         assertEq(b.pendingWithdrawal1, 5e18);
         assertEq(b.withdrawalReadyPeriodIndex, 2, "periodIndex 0 + bondUnlockPeriods 2");
         vm.expectRevert(IHoldfastVault.BondWithdrawalPending.selector);
-        vault.requestBondWithdrawal(1e18);
+        book.requestBondWithdrawal(1e18);
     }
 
     // ─── executeBondWithdrawal ───────────────────────────────────────────────────────────────────
@@ -145,43 +145,43 @@ contract HoldfastVaultBondTest is HoldfastFixture {
         _setUpWithBond();
         _asCurator();
         vm.expectRevert(IHoldfastVault.NoPendingBondWithdrawal.selector);
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
     }
 
     function test_execute_beforeTheDelay_reverts() public {
         _setUpWithBond();
         _asCurator();
-        vault.requestBondWithdrawal(5e18);
+        book.requestBondWithdrawal(5e18);
         vm.expectRevert(abi.encodeWithSelector(IHoldfastVault.BondWithdrawalNotReady.selector, uint64(2)));
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
         vm.stopPrank();
         _closePeriod(); // one settlement: still not enough with bondUnlockPeriods = 2
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(IHoldfastVault.BondWithdrawalNotReady.selector, uint64(2)));
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
     }
 
     function test_execute_onlyTheRequester() public {
         _setUpWithBond();
         vm.prank(curator);
-        vault.requestBondWithdrawal(5e18);
+        book.requestBondWithdrawal(5e18);
         _closePeriod();
         _closePeriod();
         vm.expectRevert(abi.encodeWithSelector(IHoldfastVault.OnlyCurator.selector, address(this)));
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
     }
 
     function test_execute_afterTheDelay_paysTheCurator_andClearsTheRequest() public {
         _setUpWithBond();
         vm.prank(curator);
-        vault.requestBondWithdrawal(5e18);
+        book.requestBondWithdrawal(5e18);
         _closePeriod();
         _closePeriod();
         uint256 before_ = token1.balanceOf(curator);
-        vm.expectEmit(true, false, false, true, address(vault));
+        vm.expectEmit(true, false, false, true, address(book));
         emit IHoldfastVault.BondWithdrawn(curator, 5e18);
         vm.prank(curator);
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
         assertEq(token1.balanceOf(curator) - before_, 5e18);
         assertEq(lens.bondInfo().bond1, BOND - 5e18);
         assertEq(lens.bondInfo().pendingWithdrawal1, 0);
@@ -189,7 +189,7 @@ contract HoldfastVaultBondTest is HoldfastFixture {
         _assertNoUnsettledDeltas();
         vm.prank(curator);
         vm.expectRevert(IHoldfastVault.NoPendingBondWithdrawal.selector);
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
     }
 
     // ─── retire ──────────────────────────────────────────────────────────────────────────────────
@@ -197,19 +197,19 @@ contract HoldfastVaultBondTest is HoldfastFixture {
     function test_retire_onlyCurator_andOnce() public {
         _setUpWithBond();
         vm.expectRevert(abi.encodeWithSelector(IHoldfastVault.OnlyCurator.selector, address(this)));
-        vault.retire();
+        book.retire();
         vm.startPrank(curator);
-        vm.expectEmit(true, false, false, true, address(vault));
+        vm.expectEmit(true, false, false, true, address(book));
         emit IHoldfastVault.CuratorRetired(curator);
-        vault.retire();
+        book.retire();
         vm.expectRevert(IHoldfastVault.AlreadyRetired.selector);
-        vault.retire();
+        book.retire();
     }
 
     function test_retire_makesInactiveAtOnce_butKeepsTheRunningPeriodsLiability() public {
         _setUpWithBond();
         vm.prank(curator);
-        vault.retire();
+        book.retire();
         CuratorInfo memory c = lens.curatorInfo();
         assertFalse(c.active);
         assertTrue(c.retired);
@@ -222,8 +222,8 @@ contract HoldfastVaultBondTest is HoldfastFixture {
     function test_retired_mayRequestBelowTheMinimum() public {
         _setUpWithBond();
         vm.startPrank(curator);
-        vault.retire();
-        vault.requestBondWithdrawal(BOND); // all of it
+        book.retire();
+        book.requestBondWithdrawal(BOND); // all of it
         assertEq(lens.bondInfo().pendingWithdrawal1, BOND);
     }
 
@@ -233,28 +233,28 @@ contract HoldfastVaultBondTest is HoldfastFixture {
         _setUpWithBond();
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, stranger));
-        vault.replaceCurator(stranger);
+        book.replaceCurator(stranger);
     }
 
     function test_replace_whileActive_reverts() public {
         _setUpWithBond();
         vm.expectRevert(IHoldfastVault.CuratorStillActive.selector);
-        vault.replaceCurator(stranger);
+        book.replaceCurator(stranger);
     }
 
     function test_replace_zeroAddress_reverts() public {
         _setUpSeededParity();
         vm.expectRevert(IHoldfastVault.ZeroAddress.selector);
-        vault.replaceCurator(address(0));
+        book.replaceCurator(address(0));
     }
 
     function test_replace_afterRetire_installsTheNewCurator_inactiveUntilTheNextSettlement() public {
         _setUpWithBond();
         vm.prank(curator);
-        vault.retire();
-        vm.expectEmit(true, true, false, false, address(vault));
+        book.retire();
+        vm.expectEmit(true, true, false, false, address(book));
         emit IHoldfastVault.CuratorReplaced(curator, stranger);
-        vault.replaceCurator(stranger);
+        book.replaceCurator(stranger);
         CuratorInfo memory c = lens.curatorInfo();
         assertEq(c.curator, stranger);
         assertFalse(c.retired, "a fresh seat");
@@ -267,19 +267,19 @@ contract HoldfastVaultBondTest is HoldfastFixture {
     function test_replace_keepsThePendingWithdrawalOfTheOldCurator() public {
         _setUpWithBond();
         vm.startPrank(curator);
-        vault.retire();
-        vault.requestBondWithdrawal(10e18);
+        book.retire();
+        book.requestBondWithdrawal(10e18);
         vm.stopPrank();
-        vault.replaceCurator(stranger);
+        book.replaceCurator(stranger);
         _closePeriod();
         _closePeriod();
         uint256 before_ = token1.balanceOf(curator);
         vm.prank(curator);
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
         assertEq(token1.balanceOf(curator) - before_, 10e18, "ADR-033: the request keeps its recipient");
         vm.prank(stranger);
         vm.expectRevert(IHoldfastVault.NoPendingBondWithdrawal.selector);
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
     }
 
     // ─── claimCuratorFees ────────────────────────────────────────────────────────────────────────
@@ -288,7 +288,7 @@ contract HoldfastVaultBondTest is HoldfastFixture {
         _setUpWithBond();
         vm.prank(stranger);
         vm.expectRevert(IHoldfastVault.ZeroAmount.selector);
-        vault.claimCuratorFees();
+        book.claimCuratorFees();
     }
 
     // ─── reference pool: configured at construction (ADR-033) ────────────────────────────────────

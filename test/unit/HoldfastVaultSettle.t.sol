@@ -44,7 +44,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
     // ─── the no-op path: nothing happened during the period ─────────────────────────────────────
 
     function test_settle_noSwaps_freezesItself_opensNextPeriod_andRecords() public {
-        (,,, uint256 v0Seed, uint256 b0Seed) = vault.ledger();
+        (,,, uint256 v0Seed, uint256 b0Seed) = lens.ledger();
         uint64 start0 = vault.periodStart();
         _syncOracleToSpot();
         _warpToPeriodEnd();
@@ -52,7 +52,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
 
         vm.expectEmit(true, false, false, true, address(vault));
         emit IHoldfastVault.PeriodFrozen(0, uint64(settledAt), _spot());
-        PeriodRecord memory r = vault.settlePeriod();
+        PeriodRecord memory r = _settle();
 
         // Record: this period's inputs, no grade yet.
         assertEq(r.periodIndex, 0);
@@ -111,13 +111,13 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
     /// @dev From M4 a settlement sets `J` as the residual (ACCOUNTING.md 9.2) so `S + J + E == A` exactly; `S` stays zero until
     ///      the waterfall (M5) and `E` stays zero for a curator with no bond (not liable, so no fee).
     function test_settle_ledgerIsTheResidual_stableAndEscrowUntouched() public {
-        (uint256 s, uint256 j, uint256 e,,) = vault.ledger();
+        (uint256 s, uint256 j, uint256 e,,) = lens.ledger();
         _swapExactIn(true, 40e18);
         _swapExactIn(false, 25e18);
         _syncOracleToSpot();
         _warpToPeriodEnd();
         vault.settlePeriod();
-        (uint256 s2, uint256 j2, uint256 e2, uint256 v0, uint256 b0) = vault.ledger();
+        (uint256 s2, uint256 j2, uint256 e2, uint256 v0, uint256 b0) = lens.ledger();
         assertEq(s2, s);
         assertEq(e2, e);
         assertEq(s2 + j2 + e2, v0 + b0, "I-02");
@@ -131,9 +131,9 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         _swapExactIn(false, 25e18);
         _syncOracleToSpot();
         _warpToPeriodEnd();
-        PeriodRecord memory r = vault.settlePeriod();
+        PeriodRecord memory r = _settle();
 
-        (,,, uint256 v0New, uint256 b0New) = vault.ledger();
+        (,,, uint256 v0New, uint256 b0New) = lens.ledger();
         // No swap between the freeze and the re-deployment, so the new baseline equals the frozen value (V1 + B1),
         // up to rounding dust left idle.
         assertApproxEqAbs(v0New + b0New, r.v1Quote + r.b1Quote, 1e4, "A is conserved");
@@ -143,10 +143,10 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
 
         // Fees were collected: both positions' uncollected fees are zero again.
         FrozenPosition memory v = PositionValuation.freezePosition(
-            manager, vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), vault.VAULT_SALT()
+            manager, vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), bytes32(uint256(1))
         );
         FrozenPosition memory b = PositionValuation.freezePosition(
-            manager, vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), vault.BENCHMARK_SALT()
+            manager, vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), bytes32(uint256(2))
         );
         assertEq(v.fees0 + v.fees1, 0);
         assertEq(b.fees0 + b.fees1, 0);
@@ -161,12 +161,12 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         uint160 p = _spot();
         LedgerBuckets memory buckets = lens.buckets();
         FrozenPosition memory v = PositionValuation.freezePosition(
-            manager, vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), vault.VAULT_SALT()
+            manager, vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), bytes32(uint256(1))
         );
         FrozenPosition memory b = PositionValuation.freezePosition(
-            manager, vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), vault.BENCHMARK_SALT()
+            manager, vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), bytes32(uint256(2))
         );
-        (,,, uint256 v0, uint256 b0) = vault.ledger();
+        (,,, uint256 v0, uint256 b0) = lens.ledger();
         assertEq(v0, PositionValuation.valueOf(v, buckets.strategyIdle.amount0, buckets.strategyIdle.amount1, p));
         assertEq(b0, PositionValuation.valueOf(b, buckets.benchmarkIdle.amount0, buckets.benchmarkIdle.amount1, p));
     }
@@ -204,11 +204,11 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
             address(vault),
             oldBenchLower,
             oldBenchLower + int24(2 * BENCHMARK_HALF_WIDTH),
-            vault.BENCHMARK_SALT()
+            bytes32(uint256(2))
         );
         assertEq(oldL, 0);
         (uint128 newL,,) = manager.getPositionInfo(
-            vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), vault.BENCHMARK_SALT()
+            vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), bytes32(uint256(2))
         );
         assertGt(newL, 0);
     }
@@ -239,7 +239,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         // The oracle then moves far away; settlement must still use the frozen price (T-04).
         oracle.setPrice(TickMath.getSqrtPriceAtTick(500));
         vm.warp(block.timestamp + 600);
-        PeriodRecord memory r = vault.settlePeriod();
+        PeriodRecord memory r = _settle();
         assertEq(r.sqrtPriceX96, p1);
     }
 
@@ -250,7 +250,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         assertEq(lens.frozenQuantities().frozenPrice, 0);
         oracle.setUnavailable(false);
         _syncOracleToSpot();
-        PeriodRecord memory r = vault.settlePeriod();
+        PeriodRecord memory r = _settle();
         assertEq(r.sqrtPriceX96, _spot());
     }
 
@@ -302,7 +302,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
         _syncOracleToSpot();
         _warpToPeriodEnd();
         uint160 pControl = _spot();
-        PeriodRecord memory control = vault.settlePeriod();
+        PeriodRecord memory control = _settle();
 
         vm.revertToState(snap);
         _swapExactIn(true, 300e18);
@@ -342,7 +342,7 @@ contract HoldfastVaultSettleTest is HoldfastFixture {
             _swapExactIn(i % 2 == 0, 10e18);
             _syncOracleToSpot();
             _warpToPeriodEnd();
-            PeriodRecord memory r = vault.settlePeriod();
+            PeriodRecord memory r = _settle();
             assertEq(r.periodIndex, i);
         }
         assertEq(vault.periodIndex(), 3);

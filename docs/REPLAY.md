@@ -1,13 +1,14 @@
 # REPLAY.md — Evidence: how the numbers are produced
 
-> Status: Evidence. Every number quoted in the pitch or README must be reproducible with `make replay` from
-> pinned data. If a number cannot be reproduced, it must not be quoted.
+> Status: **Illustrative, unverified claim only.** The source dataset, exact pool/window identifiers, and
+> replay implementation are not present. `make replay` is a stub. None of the numbers below is currently
+> reproducible from this repository; do not present them as independently verified evidence.
 
 ---
 
 ## 1. Claim being supported
 
-In one week of real Unichain ETH/USDC swaps:
+The project-provided account of a one-week Unichain ETH/USDC replay reports:
 
 | Strategy (per $100 deposited) | Fees earned | Manager fee (15% of gross fees) | Depositor result |
 |---|---|---|---|
@@ -15,20 +16,21 @@ In one week of real Unichain ETH/USDC swaps:
 | Same ±1% position, never touched | — | — | **+$3.05** |
 | ±1% position, re-centred daily ("patient rule") | — | — | beats untouched (sign only) |
 
-And in the losing cases, a **2% bond plus the unpaid fee returned 85% of the depositor's shortfall and fee**.
+It also reports that a **2% bond plus the unpaid fee returned 85% of the depositor's shortfall and fee**.
+This additional result is likewise unverified and is retained only as an illustrative claim.
 
-## 2. Inputs (TODO(human): fill exactly from the original replay)
+## 2. Missing inputs
 
 | Input | Value |
 |---|---|
-| Chain / pool | Unichain mainnet, ETH/USDC v4 pool — pool id: `TODO` |
-| Window | start block `TODO` → end block `TODO` (7 days) |
-| Data source | swap events from `TODO` (RPC getLogs / Dune query id / subgraph) |
-| Starting price / tick | `TODO` |
-| Pool fee tier | `TODO` |
+| Chain / pool | Unichain mainnet, ETH/USDC v4 pool — pool ID not supplied |
+| Window | Seven days — start and end blocks not supplied |
+| Data source | Not supplied |
+| Starting price / tick | Not supplied |
+| Pool fee tier | Not supplied |
 | Position size assumption | $100, price-taker (does not move the pool; fees pro-rata to in-range share at each swap) |
 
-## 3. Method (`analysis/`)
+## 3. Intended method (not implemented)
 
 1. **Fetch** all `Swap` events for the pool in the window → `analysis/data/raw_swaps.parquet`.
 2. **Normalise** into a time-ordered sequence of (timestamp, sqrtPriceX96 after, tick after, liquidity, amountIn, fee).
@@ -46,15 +48,15 @@ And in the losing cases, a **2% bond plus the unpaid fee returned 85% of the dep
    capital covers shortfall → compute fraction of (shortfall + fee) returned.
 7. Export `analysis/data/replay_swaps.json` (compact swap list) for `test/fork/SwapReplay.t.sol`.
 
-## 4. Reproduction
+## 4. Reproduction status
 
-```
-make replay        # runs analysis/run_replay.py (or .ts), prints the §1 table, writes analysis/out/replay.md
-```
-Determinism: pinned block range, pinned data file hash recorded in `analysis/data/MANIFEST.json`.
+`make replay` currently prints that replay is not implemented. No `analysis/` runner, pinned input
+dataset, manifest hash, or `SwapReplay.t.sol` is present. Reproduction must not be claimed until those
+inputs and implementation are added and the result matches the table.
 
 ## 5. Caveats to state honestly
 
-- One week, one pool: illustrative, not a general proof that active management loses.
+- The reported figures are currently unverified; even if reproduced, one week and one pool would be
+  illustrative, not a general proof that active management loses.
 - Price-taker assumption; gas excluded (including gas would make `recentre_on_exit` worse).
 - The "patient rule" result shows skilled/patient curators can still earn under Holdfast.

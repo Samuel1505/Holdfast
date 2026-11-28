@@ -23,7 +23,7 @@ contract T10BondEscapeTest is HoldfastFixture {
     /// @dev The test named in SECURITY.md: retire mid-period, then lose, and the bond still pays.
     function test_T10_retireMidPeriodThenLose_bondStillPays() public {
         vm.prank(curator);
-        vault.retire();
+        book.retire();
         assertFalse(lens.curatorInfo().active, "inactive at once for future periods");
 
         PeriodRecord memory r = _losingPeriod();
@@ -35,8 +35,8 @@ contract T10BondEscapeTest is HoldfastFixture {
 
     function test_T10_retiredCuratorOwesNothingForLaterPeriods_butCannotTakeTheBondEarly() public {
         vm.startPrank(curator);
-        vault.retire();
-        vault.requestBondWithdrawal(BOND);
+        book.retire();
+        book.requestBondWithdrawal(BOND);
         vm.stopPrank();
         PeriodRecord memory r0 = _losingPeriod(); // still liable: covered
         assertGt(r0.coverBondQuote, 0);
@@ -48,7 +48,7 @@ contract T10BondEscapeTest is HoldfastFixture {
         assertEq(bondLeft, BOND - r0.coverBondQuote);
         uint256 before_ = token1.balanceOf(curator);
         vm.prank(curator);
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
         assertEq(token1.balanceOf(curator) - before_, bondLeft, "the request is paid down to what remains");
         assertEq(lens.buckets().bond1, 0);
     }
@@ -58,14 +58,14 @@ contract T10BondEscapeTest is HoldfastFixture {
     function test_T10_requestBeforeALosingPeriod_cannotBeExecutedBeforeTheDelay_andPaysNetOfTheLoss() public {
         // Request 8 of the 50, leaving 42 above the ~40 minimum.
         vm.prank(curator);
-        vault.requestBondWithdrawal(8e18);
+        book.requestBondWithdrawal(8e18);
 
         PeriodRecord memory r = _losingPeriod();
         assertEq(r.coverBondQuote, uint256(-r.gradeQuote), "the losing period found the whole bond");
 
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(IHoldfastVault.BondWithdrawalNotReady.selector, uint64(2)));
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
 
         _chop(1, 5e18);
         _closePeriod();
@@ -75,7 +75,7 @@ contract T10BondEscapeTest is HoldfastFixture {
         if (expected > 8e18) expected = 8e18;
         uint256 before_ = token1.balanceOf(curator);
         vm.prank(curator);
-        vault.executeBondWithdrawal();
+        book.executeBondWithdrawal();
         assertEq(token1.balanceOf(curator) - before_, expected, "paid net of the loss, never below the minimum");
         assertLe(expected, 8e18);
         assertGe(lens.buckets().bond1, expected == 0 ? 0 : required, "the active curator keeps the minimum");
@@ -83,8 +83,8 @@ contract T10BondEscapeTest is HoldfastFixture {
 
     function test_T10_aSecondRequestCannotStackOnAPendingOne() public {
         vm.startPrank(curator);
-        vault.requestBondWithdrawal(1e18);
+        book.requestBondWithdrawal(1e18);
         vm.expectRevert(IHoldfastVault.BondWithdrawalPending.selector);
-        vault.requestBondWithdrawal(1e18);
+        book.requestBondWithdrawal(1e18);
     }
 }

@@ -17,7 +17,7 @@ contract MultiPeriodGapTest is HoldfastFixture {
         uint64 start0 = vault.periodStart();
         vm.warp(start0 + 5 * LEN + 123);
         _syncOracleToSpot();
-        PeriodRecord memory r = vault.settlePeriod();
+        PeriodRecord memory r = _settle();
 
         assertEq(r.periodIndex, 0, "the open period closes");
         assertEq(r.periodStart, start0);
@@ -44,7 +44,7 @@ contract MultiPeriodGapTest is HoldfastFixture {
 
         vm.warp(freezeAt + 3 * LEN); // more periods pass with no settlement
         _syncOracleToSpot();
-        PeriodRecord memory r = vault.settlePeriod();
+        PeriodRecord memory r = _settle();
         assertEq(r.periodIndex, 0);
         assertEq(vault.periodIndex(), 1);
         assertEq(lens.periodRecord(1).settledAt, 0);
@@ -62,7 +62,7 @@ contract MultiPeriodGapTest is HoldfastFixture {
         assertFalse(hook.boundaryFired());
         vm.warp(vault.periodEnd());
         _syncOracleToSpot();
-        PeriodRecord memory r = vault.settlePeriod();
+        PeriodRecord memory r = _settle();
         assertEq(r.periodIndex, 1);
         assertEq(r.settledAt - r.periodStart, LEN);
         assertEq(vault.periodIndex(), 2);

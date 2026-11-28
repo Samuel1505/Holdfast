@@ -572,6 +572,24 @@ costs honest curators their fee for a period in which the benchmark, not they, f
 **Consequences:** `SPEC.md §8.8`, `ACCOUNTING.md §3.3`, `SECURITY.md` (T-21), `ARCHITECTURE.md §5.5`, `ROADMAP.md M4`
 amended. Q-12 closed. Q-13 (below) records the same latent issue for `keeperRebalance`.
 
+## ADR-032a — Amendment to ADR-032: a failed benchmark redeploy earns the curator no fee (T-21 backstop)
+**Status:** Accepted (M4 close-out, reviewed deviation)
+**Context:** ADR-032 fixed the cause of T-21 (the re-centre swap), and rejected a fee-skip patch *as the fix* because it hides a
+broken benchmark and costs honest curators their fee. The swap can still be refused or fail (no usable reference pool, a
+reference pool more than `maxOracleDeviationBps` from the oracle, a failing hook), in which case the benchmark is back in the
+old state: single-sided, no liquidity, earning nothing, and the next grade favours the curator. ADR-032 leaves that to
+`BenchmarkSwapSkipped` as a signal only.
+**Decision:**
+1. The redeploy step reports whether the benchmark could be put back into the pool. If it could not (`liquidityFor == 0` with
+   the benchmark's whole inventory idle), the vault emits `BenchmarkRedeployFailed(periodIndex)` and records
+   `benchRedeployFailed` for the period that opens.
+2. For that period `feeEligible` is false (`HoldfastCurator.gradeFlags`): a positive grade accrues **no fee**. A loss still
+   counts in full, so the backstop only ever removes a payment; it never reduces what depositors are owed.
+3. The flag is rewritten at every settlement, so the next settlement that redeploys the benchmark clears it.
+4. This is a backstop, not a replacement: with a working reference pool it never fires (T-21 tests).
+**Consequences:** `SPEC.md §8.8`, `SECURITY.md` T-21 and `test/security/T-21_BenchmarkStarvation.t.sol` (two new tests, and
+mutation-checked: removing the eligibility term fails both).
+
 ## ADR-033 — M4 scope, and the bond, escrow and curator semantics the spec left open
 **Status:** Accepted (M4; restrictive defaults chosen where the documents were silent; review at the M4 sign-off)
 **Context:** M4 implements `SPEC.md §7.5-§7.7, §8.3` and `ACCOUNTING.md §4-§6.1`. Replacement and retirement raise
@@ -633,40 +651,107 @@ written (see decision 11).
 **Consequences:** `SPEC.md §7.5-§7.7, §8`, `PARAMETERS.md §1, §3, §5`, `ACCOUNTING.md §5-§6.1`, `SECURITY.md` T-10/T-11/T-21,
 `DEPLOYMENT.md`, `TESTING.md`, `ROADMAP.md` amended. Open for review: the choices in 4 to 6 are mine where the spec was silent.
 
-## ADR-034 — Vault size after M4: a further split is needed before M5 (proposed)
-**Status:** Proposed (M4; needs a human decision before M5 starts)
-**Context:** ADR-031a's split took the vault to 20,459 B. M4, with all of its pure logic in the engine, brought it to 24,467 B
-(+4.0 kB), and the engine hand-offs are not the cost: each external call site, each struct that crosses the boundary, each
-event and each custom error costs 100-400 B of ABI code in the vault. Measured by stubbing, at the 29.3 kB intermediate
-point: the five bond and curator functions 2.0 kB, the benchmark swap 1.25 kB, `PoolReader` 2.1 kB, the record and grade
-hand-offs 1.8 kB. M5 adds the waterfall wiring and two ERC-20 mints, M6 six user functions with per-epoch mappings, the
-degraded path and the inflow/outflow accounting, M7 `rebalance`, `keeperRebalance` and policy, M8 the timelocks, pause and
-sweep. Conservatively that is 12-16 kB more.
-**Options** (none is adopted here):
-1. **A stateful, non-custodial `HoldfastCuratorBook`** holding the bond, curator, escrow-payable and reference-pool state
-   machines; the vault keeps custody and calls it with the amounts it moves. Moves about 3-4 kB and the M7/M8 admin surface.
-   Cost: a second stateful contract and a reentrancy and consistency story between the two.
-2. **Delegatecall modules** (an immutable module contract executed in the vault's storage context) for the admin and flow
-   surfaces. Moves the most code and keeps one storage, but the module runs with the vault's authority, which ADR-031a's
-   trust boundary (a contract with no state and no assets) deliberately avoids, and it needs an audit of the dispatch.
-3. **Make the engine a view contract** that reads the vault's storage and the PoolManager itself (the lens pattern), removing
-   most struct marshalling and `PoolReader` from the vault. Cost: the vault's independent valuation (ADR-031a decision 2) is
-   no longer independent, and the freeze, which runs inside a swap, has about 5 kB of gas margin under `BOUNDARY_GAS_LIMIT / 2`.
-4. **Compile settings:** `optimizer_runs = 1` for the vault alone saves about 330 B. Not enough, and a gas cost.
-**Recommendation:** option 1 for M5, because it keeps ADR-031a's rule (the vault is the only custodian; the others hold
-numbers) and the book can be reviewed on its own. Needs a design pass on the book's interface, and an ADR.
+## ADR-034 — `HoldfastCurator`: a stateful, non-custodial curator seat (supersedes the proposal; resolves the M4 size gate)
+**Status:** Accepted (M4 close-out). Supersedes the proposed ADR-034 and its option 1 (`HoldfastCuratorBook`).
+**Context:** The vault was 24,467 B of 24,576 B at the end of M4 and M5-M8 add more. The curator seat (who the curator is,
+whether it is active and liable, the policy, the withdrawal timer, and the bond / escrow / vested bookkeeping) is
+state-and-rules code that does not need custody.
+**Decision:**
+1. **One new contract, `HoldfastCurator`, holding no assets.** It holds: the curator, the seat state (`CuratorState`), the
+   curator policy, the pending bond withdrawal (the timer), and the books of the bond (`bond1`), the required bond, the escrow
+   `E` and the vested, unclaimed balance. It holds **no tokens and no ERC-6909 claims, has no `delegatecall`, never calls the
+   PoolManager, and has no owner of its own** (the vault's owner is its owner, read from the vault). The vault remains the sole
+   holder of every claim.
+2. **The address is a vault immutable, set once, with no setter.** The vault's constructor creates the book
+   (`new HoldfastCurator(address(this), curator, policy)`), so each side's address is fixed and no deployment-order or
+   set-once-later state exists. `HoldfastCurator.VAULT` is immutable too.
+3. **Who does what.** Functions that **move no asset** live on the book and are called on it directly: `requestBondWithdrawal`,
+   `retire`, `replaceCurator`. Functions that **move assets** stay on the vault, and follow one pattern, as with
+   `HoldfastSettlement`: the book computes the amount and updates its books (`executeWithdrawal`, `claimVested`,
+   `recordBondPost`, `recordSettlement`, `recordSeed`, all `onlyVault`); the vault moves the assets; then the vault
+   re-validates before the transaction can commit (decision 4). The skill-loss cover and the fee are still computed by
+   `HoldfastSettlement` (ADR-031a) and merely recorded by the book.
+4. **Re-validation (`HoldfastVault._reconcileBooks`)**, after every asset movement that touches the seat (post, withdrawal,
+   claim, seed, settlement): (a) `S + J + E == V0 + B0` on the vault's own ledger (I-02; `SettlementIdentityViolated`), and
+   (b) **I-13**: the book's `bond1`, `escrowQuote` and vested balance equal the vault's `bond1` bucket, its `E` and its
+   `curatorPayable` bucket, exactly (`BooksMismatch`). A mismatch reverts the vault's and the book's writes together.
+5. **Reentrancy and consistency.** Every book function that changes books is `onlyVault`, and the vault calls it from
+   `nonReentrant` entry points. The three functions open to others touch only the book's own state. The book makes external
+   calls only to read (`owner`, `periodIndex`, one `extsload` of the `bondUnlockPeriods` byte, slot 18), so it cannot be a
+   reentrancy vector. Execution order is: the book changes, the vault moves, the vault checks.
+6. **The event and error catalogue stays in `IHoldfastVault`**; the book emits and reverts with those declarations, so
+   consumers decode one interface. The book's own function surface is `IHoldfastCurator`.
+7. **Lens and storage.** The vault's `curator`, `_policy`, `_cs`, `_bw` and `_requiredBond1` are removed, which renumbers the
+   slots the lens reads (`buckets` 5, `ledger` 13, `params` 18, `frozen` 21, `records` 29, `reference` 30). The lens reads the
+   curator, the bond and the policy through the book's `snapshot()` / `policy()`.
+8. **A new invariant, I-13**, enforced at every commit (decision 4) and by the invariant suites, with T-22 as the threat.
+9. **Size, measured (`forge build --sizes`).** Vault 24,562 B (14 B below the limit), book 4,608 B, engine 9,362 B, lens 6,565 B.
+   **The ~20 kB target is not met.** Moving the three non-asset functions out was almost cancelled by the new call sites: each
+   external call to the book costs ABI code, and the vault ended only 25 B *below* its size with the ADR-032a backstop but before the split (24,587 B), and only after the events
+   were moved into the book, a shared payout path, a one-field policy getter and moving the `bondUnlockPeriods` read to the
+   book. Attributing the deployed bytecode by source map, about 12.7 kB of the vault is compiler-generated ABI
+   encoding and decoding of the nested structs that cross the vault / engine boundary (`GradeInput`, `GradeResult`,
+   `FrozenQuantities`, the 17-field `PeriodRecord` return), which no curator-side split reaches. M5-M8 therefore still need a
+   further reduction before they start; see Q-14.
+10. **Gas (TESTING.md §8 requires a note above 2%).** The book is a second contract: each recorded settlement makes the vault's
+    calls to `recordSettlement`, `gradeFlags`, `reconciles` and the policy read. A real `settlePeriod` costs 2.5% to 3.6% more
+    (about 17k gas; `HoldfastVaultSettleTest` +2.5%, the vest and escrow integration flows +2.8% to +3.6%); `requestBondWithdrawal`
+    +4.0% (an `extsload` and two reads of the vault). The swap path is untouched, and the boundary freeze, which has a hard limit,
+    is cheaper in its worst-case test (454,633 to 420,345). `.gas-snapshot` is regenerated with this change.
+**Consequences:** `ARCHITECTURE.md §2-§3`, `SPEC.md §7.5-§7.7`, `SECURITY.md` (T-22, I-13), `DEPLOYMENT.md`, `TESTING.md`,
+`ROADMAP.md` M4, `CLAUDE.md §5` amended; `HoldfastLens`, tests and handlers moved to the book.
 
 ---
+
+## ADR-035 — Reduced M5–M7 implementation and storage-coupled contract split
+**Status:** Accepted for the current demo build; the omitted behaviors remain unimplemented and the corresponding roadmap
+acceptance criteria remain open.
+**Context:** After the M4 curator split, the vault had only 13 bytes of runtime headroom (24,563 of 24,576 bytes). Tranches,
+epoch flows, and curator rebalancing could not be added without moving code and reducing the vault/engine ABI payloads.
+**Decision:**
+1. **Separate the epoch book.** `HoldfastFlows` owns the StableLP and ActiveLP tokens and implements request aggregation,
+   share pricing, waterfall allocation, settlement bookkeeping, and claims. It is non-custodial: deposits, refunds, and
+   payouts remain ERC-6909 claims held by the vault. The flows book is deployed first against the predicted vault address;
+   the vault receives its address in `VaultConfig`, verifies `flows.vault()`, and reads the two token addresses. This makes
+   the book the only tranche-token minter.
+2. **Reduce settlement ABI marshalling.** The settlement engine's `*FromVault` entry points read the calling vault's
+   positions, idle balances, parameters, ranges, and settlement data through `extsload` using fixed storage slots. The
+   engine remains stateless and only accepts these paths when called by the vault's own call flow; it does not hold assets.
+   `HoldfastLens` decodes struct views from the same vault layout. `settlePeriod()` no longer returns a period record;
+   callers read it from `lens.periodRecord(index)`. The ledger and current period are also lens reads.
+3. **Keep bond/fee books with the curator seat.** Bond posting, withdrawal execution, and vested-fee claims are entry points
+   on `HoldfastCurator`. That book computes and records obligations but holds no tokens or 6909 claims; the vault moves
+   assets and calls `_reconcileBooks()` to enforce both `S + J + E == A` and the curator-book ledger identity before
+   changes can commit. This extends ADR-034's non-custodial book pattern.
+4. **Preserve the vault slot layout deliberately.** The vault uses `Ownable` (single-step ownership transfer) and keeps a
+   reserved slot where `Ownable2Step` previously stored `_pendingOwner`. The engine, lens, and curator book depend on
+   fixed slots and packed offsets. Any storage-order or packed-struct change must update those readers and their
+   storage-layout tests in the same change.
+5. **Ship the reduced curator rebalance only.** `rebalance(lower, upper)` accepts range bounds only. The vault performs
+   the deterministic reference-pool balancing swap inside its unlock; the curator cannot choose swap direction, amount,
+   recipient, or deadline. There is no rebalance counter. The reference pool is fixed at construction, with no
+   timelocked replacement. Keeper rebalance and reference-pool queue/apply are deferred.
+6. **Keep omitted safeguards explicit.** This build has no degraded settlement, pause, unaccounted-asset sweep,
+   timelocked M8 parameter changes, minimum request size, or TVL cap. Requests are accepted only in `Open`. In particular,
+   oracle failure can prevent settlement and therefore delay queued withdrawals; this is a known liveness gap, not a
+   satisfied withdrawal invariant.
+7. **Size.** `forge build --sizes` reports `HoldfastVault` runtime size of 24,563 bytes, 13 bytes below EIP-170. Further
+   vault changes require an equivalent code-size reduction; do not rely on comments or source-level size estimates.
+**Consequences:** `ARCHITECTURE.md`, `SECURITY.md`, `ROADMAP.md`, `DEPLOYMENT.md`, `DEMO.md`, `README.md`, and `CLAUDE.md`
+describe the reduced architecture and open limitations. No original SPEC behavior is declared complete merely by this
+implementation; omitted acceptance criteria remain open.
 
 ## Open questions
 
 | # | Question | Current restrictive default |
 |---|---|---|
-| Q-1 | Does Chainlink provide an ETH/USD (or ETH/USDC) feed on Unichain Sepolia? | Use `MockPriceOracle` on Sepolia, Chainlink adapter on fork/mainnet; disclose in README |
+| Q-1 | Production oracle support | Current scripts use `MockPriceOracle` only; no Chainlink adapter is implemented |
 | Q-2 | Reference pool on Sepolia for rebalance swaps | Deploy our own no-hook pool of the same mock pair with deep liquidity in the demo script |
 | Q-3 | Should bond accept token0 as well? | token1 only |
 | Q-4 | Per-period bond cover cap default | uncapped (`bondCoverCapBps = 10000`) |
-| Q-13 | `keeperRebalance` (SPEC.md §7.4) re-centres with no swap and leaves the excess token in `strategyIdle`. After a one-directional move beyond the vault's range the idle inventory is single-sided, so a centred range cannot be filled and the passive-mode vault keeps most of its capital out of the pool, the same defect ADR-032 fixes for the benchmark. | Resolve at M7 with the keeper path (an oracle-bounded, deterministic re-centre swap like ADR-032, or an explicit decision to accept and disclose). Not changed in M4. Until then `keeperRebalance` stays as specified. |
+| Q-13 | Whether to implement the `keeperRebalance` path in `SPEC.md §7.4` | Deferred by ADR-035; current build has no keeper rebalance |
 
 
-Q-12 was resolved by ADR-032. Q-11 was resolved by ADR-029. Q-10 was resolved by ADR-027. Q-5 to Q-9 were resolved at the M0 review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.
+Q-14's size question was resolved for the reduced build by ADR-035. Q-12 was resolved by ADR-032.
+Q-11 was resolved by ADR-029. Q-10 was resolved by ADR-027. Q-5 to Q-9 were resolved at the M0
+review: Q-5 by ADR-023, Q-6 by `DEPLOYMENT.md §4` / `ARCHITECTURE.md §2`, Q-7, Q-8 and Q-9 by ADR-024.

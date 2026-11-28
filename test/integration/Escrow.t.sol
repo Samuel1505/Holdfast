@@ -35,7 +35,7 @@ contract EscrowIntegrationTest is HoldfastFixture {
 
     /// @dev I-02: `S + J + E == A_live` exactly, where the next period's `V0 + B0` is the live value at settlement.
     function _assertIdentity() internal view {
-        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = vault.ledger();
+        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = lens.ledger();
         assertEq(s + j + e, v0 + b0, "I-02: S + J + E == A");
     }
 
@@ -89,7 +89,7 @@ contract EscrowIntegrationTest is HoldfastFixture {
         _winningPeriod(-513);
         vm.prank(curator);
         vm.expectRevert(IHoldfastVault.ZeroAmount.selector);
-        vault.claimCuratorFees();
+        book.claimCuratorFees();
     }
 
     function test_example2_emitsAccrual() public {
@@ -153,7 +153,7 @@ contract EscrowIntegrationTest is HoldfastFixture {
         uint256 b0 = token0.balanceOf(curator);
         uint256 b1 = token1.balanceOf(curator);
         vm.prank(makeAddr("keeper"));
-        vault.claimCuratorFees();
+        book.claimCuratorFees();
         assertEq(token0.balanceOf(curator) - b0, c.payable0);
         assertEq(token1.balanceOf(curator) - b1, c.payable1);
         assertEq(lens.curatorInfo().payable0 + lens.curatorInfo().payable1, 0);
@@ -169,10 +169,10 @@ contract EscrowIntegrationTest is HoldfastFixture {
         // Retire after a winning period: the escrow is outstanding and the curator is inactive.
         _winningPeriod(-513);
         vm.prank(curator);
-        vault.retire();
+        book.retire();
         address successor = makeAddr("successor");
         vm.expectRevert(IHoldfastVault.CuratorFeesOutstanding.selector);
-        vault.replaceCurator(successor);
+        book.replaceCurator(successor);
 
         // The next settlement vests the escrow (the curator is inactive, so no loss can claw it): now vested balance blocks.
         _chop(2, 5e18);
@@ -181,11 +181,11 @@ contract EscrowIntegrationTest is HoldfastFixture {
         assertEq(c.escrowQuote, 0);
         assertGt(c.payable0 + c.payable1, 0);
         vm.expectRevert(IHoldfastVault.CuratorFeesOutstanding.selector);
-        vault.replaceCurator(successor);
+        book.replaceCurator(successor);
 
         // Anyone may flush it to the curator; then the seat is clear.
-        vault.claimCuratorFees();
-        vault.replaceCurator(successor);
+        book.claimCuratorFees();
+        book.replaceCurator(successor);
         assertEq(lens.curatorInfo().curator, successor);
     }
 

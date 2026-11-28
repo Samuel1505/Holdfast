@@ -8,8 +8,6 @@ import {
     FrozenPosition,
     GradeResult,
     PairAmounts,
-    SeedInput,
-    SeedPlan,
     SettleInput
 } from "../types/HoldfastTypes.sol";
 
@@ -20,14 +18,18 @@ import {
 ///      answer can only be a wrong number, which the vault re-checks against the accounting identity before it
 ///      commits anything (`SettlementIdentityViolated`).
 interface IHoldfastSettlement {
-    /// @notice Prices and sizes both seed positions (SPEC.md §5.2, ADR-004): spot guard, minimum value, the benchmark's
-    ///         share, both ranges and the liquidity each allotment buys at spot.
-    /// @dev Reverts `SpotDeviationTooHigh`, `SeedTooSmall`. Leaves `payer` zero for the vault to fill.
-    /// @param input The seed's inputs.
-    /// @return plan The plan the seed unlock executes.
-    function planSeed(
-        SeedInput calldata input
-    ) external pure returns (SeedPlan memory plan);
+    /// @notice The range `[lower, upper)` centred on the price with `halfWidthTicks` either side, aligned to `tickSpacing`
+    ///         (the strategy range of the seed, SPEC.md §5.2).
+    /// @param sqrtPriceX96 Centre, Q64.96.
+    /// @param tickSpacing Pool tick spacing.
+    /// @param halfWidthTicks Half-width in ticks.
+    /// @return lower Lower tick.
+    /// @return upper Upper tick.
+    function centredRange(
+        uint160 sqrtPriceX96,
+        int24 tickSpacing,
+        uint24 halfWidthTicks
+    ) external pure returns (int24 lower, int24 upper);
 
     /// @notice The spot guard and the new benchmark range for a settlement (SPEC.md §8.2, §8.8).
     /// @dev Reverts `SpotDeviationTooHigh` if the curated pool's spot is more than `maxOracleDeviationBps` from `P`.
@@ -37,6 +39,35 @@ interface IHoldfastSettlement {
     function planSettle(
         SettleInput calldata input
     ) external pure returns (int24 benchLower, int24 benchUpper);
+
+    /// @notice `values` for the calling vault's live positions and idle buckets, all read by the engine (ADR-035).
+    /// @param sqrtPriceX96 Valuation price.
+    /// @return vaultQuote Value of the strategy position plus its idle balance.
+    /// @return benchQuote Value of the benchmark position plus its idle balance.
+    /// @return requiredBond1 `minBondBps` of their sum, rounded up.
+    function valuesFromVault(
+        uint160 sqrtPriceX96
+    ) external view returns (uint256 vaultQuote, uint256 benchQuote, uint256 requiredBond1);
+
+    /// @notice `planSettle` with the spot, the tick spacing, the benchmark half-width and the deviation bound read from the
+    ///         calling vault and the PoolManager (ADR-035).
+    /// @param sqrtPriceX96 The settlement price `P`.
+    /// @return benchLower New benchmark lower tick.
+    /// @return benchUpper New benchmark upper tick.
+    function planSettleFromVault(
+        uint160 sqrtPriceX96
+    ) external view returns (int24 benchLower, int24 benchUpper);
+
+    /// @notice The seed's two ranges, with the same spot guard as a settlement: the benchmark's, and the strategy's (the
+    ///         keeper half-width centred on `sqrtPriceX96`), read from the calling vault (ADR-035).
+    /// @param sqrtPriceX96 The oracle price.
+    /// @return benchLower Benchmark lower tick.
+    /// @return benchUpper Benchmark upper tick.
+    /// @return vaultLower Strategy lower tick.
+    /// @return vaultUpper Strategy upper tick.
+    function planSeedFromVault(
+        uint160 sqrtPriceX96
+    ) external view returns (int24 benchLower, int24 benchUpper, int24 vaultLower, int24 vaultUpper);
 
     /// @notice Grades the period and splits a loss across escrow and bond (SPEC.md §8.3-§8.4, ACCOUNTING.md §4-§6.2).
     /// @dev `V1` and `B1` are valued from the frozen quantities at `P`. The fee is capped so that it never exceeds what
@@ -48,6 +79,28 @@ interface IHoldfastSettlement {
     function grade(
         GradeInput calldata input
     ) external pure returns (GradeResult memory result);
+
+    /// @notice `grade` with every input read from the calling vault's storage, the hook and the curator book (ADR-035).
+    /// @dev View: the caller must be the vault being settled; the engine trusts nothing it is not told by that vault.
+    /// @param sqrtPriceX96 The settlement price `P`.
+    /// @return result As `grade`.
+    function gradeFromVault(
+        uint160 sqrtPriceX96
+    ) external view returns (GradeResult memory result);
+
+    /// @notice `planBenchmarkSwap` with the benchmark idle balance, the swap parameters and the reference pool read from the
+    ///         calling vault, and the reference pool's spot from the PoolManager (ADR-035).
+    /// @param sqrtPriceX96 Oracle price `P`.
+    /// @param lower New benchmark lower tick.
+    /// @param upper New benchmark upper tick.
+    /// @param strategyIdle True to plan for the strategy's idle balance (a rebalance), false for the benchmark's.
+    /// @return plan As `planBenchmarkSwap`.
+    function planBenchmarkSwapFromVault(
+        uint160 sqrtPriceX96,
+        int24 lower,
+        int24 upper,
+        bool strategyIdle
+    ) external view returns (BenchSwapPlan memory plan);
 
     /// @notice The deterministic inventory swap of the benchmark re-centre (SPEC.md §8.8, ADR-032).
     /// @dev Never reverts for a refusal: every guard (no reference pool, reference price too far from the oracle, price
@@ -109,6 +162,28 @@ interface IHoldfastSettlement {
         uint160 price,
         uint256 minBondBps
     ) external pure returns (uint256 aQuote, uint256 bQuote, uint256 requiredBond1);
+
+    /// @notice `planOutflow` with both idle balances read from the calling vault (ADR-035).
+    /// @param fractionE18 Share of everything that leaves, 1e18 = all.
+    /// @param vaultLiquidity Strategy liquidity.
+    /// @param benchLiquidity Benchmark liquidity.
+    /// @return removeVault Strategy liquidity to remove.
+    /// @return removeBench Benchmark liquidity to remove.
+    /// @return takeStrategy Strategy idle to take.
+    /// @return takeBench Benchmark idle to take.
+    function planOutflowFromVault(
+        uint256 fractionE18,
+        uint128 vaultLiquidity,
+        uint128 benchLiquidity
+    )
+        external
+        view
+        returns (
+            uint128 removeVault,
+            uint128 removeBench,
+            PairAmounts memory takeStrategy,
+            PairAmounts memory takeBench
+        );
 
     /// @notice What leaves the pool when the fraction `fractionE18` of it is paid out (ACCOUNTING.md §8.3): that fraction of
     ///         each position's liquidity and of each idle bucket, all rounded down.

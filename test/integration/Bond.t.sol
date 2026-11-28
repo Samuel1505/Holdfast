@@ -26,7 +26,7 @@ contract BondIntegrationTest is HoldfastFixture {
     }
 
     function _assertIdentity() internal view {
-        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = vault.ledger();
+        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = lens.ledger();
         assertEq(s + j + e, v0 + b0, "I-02");
     }
 
@@ -65,7 +65,7 @@ contract BondIntegrationTest is HoldfastFixture {
         _warpToPeriodEnd();
         _syncOracleToSpot();
         vm.recordLogs();
-        PeriodRecord memory r = vault.settlePeriod();
+        PeriodRecord memory r = _settle();
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 n;
         for (uint256 i; i < logs.length; ++i) {
@@ -104,7 +104,7 @@ contract BondIntegrationTest is HoldfastFixture {
         assertFalse(c.active, "bond below ceil(minBondBps x A)");
         assertFalse(c.liableThisPeriod, "the next period is not liable");
         // A top-up restores it at the next settlement, not before.
-        vault.postBond(20e18);
+        book.postBond(20e18);
         assertFalse(lens.curatorInfo().active);
         _chop(2, 5e18);
         _closePeriod();
@@ -116,8 +116,8 @@ contract BondIntegrationTest is HoldfastFixture {
         _losingPeriod();
         assertFalse(lens.curatorInfo().active);
         address successor = makeAddr("successor");
-        vault.replaceCurator(successor);
-        vault.postBond(20e18); // a successor needs a bond too: anyone may post
+        book.replaceCurator(successor);
+        book.postBond(20e18); // a successor needs a bond too: anyone may post
         _chop(2, 5e18);
         _closePeriod();
         CuratorInfo memory c = lens.curatorInfo();

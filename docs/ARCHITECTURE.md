@@ -6,9 +6,9 @@
 
 ## 1. Design principles
 
-1. **Thin hook, thick vault.** Hook callbacks are on every swap's hot path. They do O(1) work and
-   never revert because of vault or oracle state. All accounting lives in `HoldfastVault` and pure
-   libraries.
+1. **Thin hook, split accounting.** Hook callbacks are on every swap's hot path. They do O(1) work.
+   The vault owns custody and positions; `HoldfastFlows` owns epoch/share accounting, and
+   `HoldfastCurator` owns curator-seat books. `HoldfastSettlement` performs settlement calculations.
 2. **One custody location.** Every asset Holdfast controls is either (a) liquidity in one of the two
    positions or (b) an ERC-6909 claim owned by the vault inside the PoolManager. The vault holds no
    ERC-20 balances between transactions (except transiently during deposit/claim flows).
@@ -16,8 +16,8 @@
    (deploy more instances).
 4. **Ledger of claims.** Depositors, the curator's escrow, and pending flows are *claims* on a common
    pool of assets, tracked in quote-token value units and reconciled at each settlement.
-5. **Epoch-based async flows.** Deposits and withdrawals are requested at any time and executed at the
-   next settlement at a single price. O(1) settlement regardless of user count.
+5. **Epoch-based async flows.** Deposits and withdrawals are requested while the period is `Open` and
+   executed at the next settlement at a single price. O(1) settlement regardless of user count.
 6. **Pure math in libraries.** Every formula in `ACCOUNTING.md` is a pure/internal library function with
    its own unit and fuzz tests.
 
@@ -28,15 +28,20 @@
 | Contract | Kind | Responsibility | Upgradeable |
 |---|---|---|---|
 | `HoldfastHook` | v4 hook (`BaseHook` from OZ uniswap-hooks) | Permissions; liquidity & donate gating; period boundary detection; snapshot trigger; vault range mirror; time-in-range tracking | No |
-| `HoldfastVault` | `IUnlockCallback`, `Ownable2Step` | Owns both positions; ERC-6909 custody; tranche ledger; epochs; settlement; curator rebalances; keeper policy; bond; escrow; parameters | No |
-| `HoldfastSettlement` | stateless, pure | Computation only: grade, fee, skill cover, outflow fraction, benchmark swap plan, reconciliation, period record. Holds no assets, claims or state; no privileged caller; its address is a vault immutable (ADR-031, ADR-031a) | No |
-| `HoldfastLens` | stateless view | Decodes the vault's struct views (`params`, `policy`, `buckets`, `frozenQuantities`, `periodRecord`, `bondInfo`, `curatorInfo`) from raw slots read with the vault's `extsload` (ADR-031a) | No |
-| `TrancheToken` ×2 | ERC-20 | Share tokens `hfSTABLE` and `hfACTIVE`; deployed by the vault's constructor; mint/burn restricted to the vault (immutable minter) | No |
-| `ChainlinkOracleAdapter` | `IPriceOracle` | Chainlink feed → `(sqrtPriceX96, updatedAt)` in raw token units; validity; L2 sequencer check. The vault applies `maxOracleAge` (ADR-018) | No |
-| `MockPriceOracle` | `IPriceOracle` | Testnet/demo price source, owner-settable | No (demo only) |
+| `HoldfastVault` | `IUnlockCallback`, `Ownable`, `ReentrancyGuardTransient` | Sole position owner and ERC-6909 custodian; settlement orchestration; book primitives; curator rebalance execution. Ownership transfer is single-step; slot 1 remains reserved for compatibility (ADR-035) | No |
+| `HoldfastFlows` | stateful, non-custodial | Epoch requests, waterfall, share pricing, settlement bookkeeping, claims; sole minter/burner of both tranche tokens. Deployed against the predicted vault address | No |
+| `HoldfastSettlement` | stateless calculation engine | Grade, fee, skill cover, outflow and benchmark-swap plans, valuation and reconciliation. `*FromVault` methods read the calling vault's fixed slots using `extsload`; no custody (ADR-031a, ADR-035) | No |
+| `HoldfastCurator` | stateful, **non-custodial** | Curator seat, policy, bond/escrow/vested books and withdrawal timer. Bond/fee entry points live here; the vault moves assets and revalidates the books (ADR-034, ADR-035) | No |
+| `HoldfastLens` | stateless view | Decodes vault structs, ledger, period and records from fixed slots; reads curator views from `HoldfastCurator` (ADR-031a, ADR-034) | No |
+| `TrancheToken` ×2 | ERC-20 | Share tokens `hfSTABLE` and `hfACTIVE`; deployed by `HoldfastFlows`; mint/burn restricted to the flows book | No |
+| `MockPriceOracle` | `IPriceOracle` | Test and demo price source, owner-settable | No (demo only) |
 
 Libraries (internal, linked at compile time): `PriceMath`, `PositionValuation`, `RangeLib`, `Grading`,
 `Waterfall`, `EpochMath`, `BpsMath`.
+
+**Storage coupling:** the settlement engine, curator book, and lens read vault storage at fixed slot
+numbers and packed offsets. The layout is pinned by `HoldfastLens.t.sol` and `HoldfastSettlement.t.sol`;
+any vault storage change must update those readers and tests together.
 
 ### 2.1 Why the hook and the vault are separate contracts
 
@@ -164,12 +169,12 @@ Router ──swap(key)──► PoolManager
 
 ```
 Curator ──rebalance(params)──► Vault
-  checks: state == Open, curatorActive, !paused, cooldown, range bounds, oracle fresh,
+  checks: state == Open, curatorActive, cooldown, range bounds, oracle fresh,
           |spot − oracle| ≤ maxOracleDeviationBps
   Vault ──unlock(REBALANCE)──► PoolManager ──unlockCallback──► Vault
      modifyLiquidity(vault salt, −L_old)                    → credit tokens + fees
-     [optional] swap on REFERENCE pool (not the curated pool), amountIn ≤ maxSwapBps × V,
-                minOut from oracle with maxSwapSlippageBps
+     deterministic balancing swap on REFERENCE pool (not the curated pool), bounded by the
+                oracle and maxSwapSlippageBps; swap inputs are not curator-selected
      modifyLiquidity(vault salt, +L_new at new range)       → debit tokens
      residual deltas → mint/burn 6909 against strategyIdle
   Vault ──setActiveRange(newLower, newUpper)──► Hook
@@ -181,20 +186,20 @@ Curator ──rebalance(params)──► Vault
 ```
 Anyone ──settlePeriod()──► Vault
   if not frozen: freeze quantities now (same routine as onBoundary)
-  price ← oracle (fresh) | snapshot price | degraded path
+  price ← frozen price | fresh oracle price (no degraded fallback in this build)
   Vault ──unlock(SETTLE)──► PoolManager ──unlockCallback──► Vault
      1. collect fees on both positions (poke, guarded for empty)
-     2. grade, escrow/bond movements                         (ledger only + bond1 → strategyIdle1)
-     3. waterfall → new S, J                                 (ledger only)
+     2. grade and skill cover; curator book records bond/escrow changes
+     3. flows book applies the waterfall → new S, J
      4. withdrawals + vested curator escrow: remove fraction f of both positions + idle → payout buckets
-     5. deposits: value pending at price, mint shares at post-waterfall pps, enforce min junior ratio
+     5. deposits: value pending at price, mint shares at post-waterfall pps, apply StableLP fill cap
      6. benchmark: remove all, re-centre on oracle tick at immutable width, balance the inventory with an
         oracle-bounded swap on the reference pool (skipped, never reverted, on any guard; ADR-032), add max
         liquidity, rest idle
      7. redeploy strategyIdle into the current vault range (no swap)
      8. record period N+1 start values (V0, B0) at settlement price
   Vault ──setPeriod(periodEnd') / setActiveRange──► Hook
-  Vault re-checks S + J + E == A_live from its own valuation, else reverts SettlementIdentityViolated (ADR-031a)
+  Vault re-checks S + J + E == A_live and curator-book balances, else reverts (ADR-034, ADR-035)
   emit PeriodSettled(...)
 ```
 
@@ -204,10 +209,10 @@ Anyone ──settlePeriod()──► Vault
 
 | Role | Who | Powers | Cannot |
 |---|---|---|---|
-| `owner` (Ownable2Step) | Protocol multisig | Queue bounded parameter changes (effective next period); queue oracle change (timelocked); set guardian; replace curator only when curator inactive | Move assets; change benchmark width; change period length mid-period; block withdrawals |
-| `guardian` | Security multisig / EOA in demo | `pause()` / `unpause()` deposits & curator rebalances | Block withdrawals, settlement, or claims |
-| `curator` | Strategy manager | `rebalance`, `setPolicy` (next period), `postBond`, `requestBondWithdrawal`, `claimCuratorFees` | Withdraw depositor assets; choose benchmark; rebalance in `Closing`; act when inactive |
-| keeper | Anyone | `settlePeriod`, `keeperRebalance` (policy only, when eligible) | Choose ranges; anything else |
+| `owner` (`Ownable`) | Owner EOA in current build | No parameter or oracle update functions; may replace an inactive curator through the curator book | Move assets; change the reference pool; block withdrawals |
+| `guardian` | Stored address | No guardian actions are implemented in this build | — |
+| `curator` | Strategy manager | `rebalance(lower, upper)`; curator-book bond/fee entry points | Choose swap inputs; move depositor assets; choose benchmark; rebalance in `Closing` |
+| keeper | Anyone | `settlePeriod` only | Keeper rebalance and policy update are not implemented |
 | depositor | Anyone | request/cancel deposit & withdraw, claim | — |
 
 Full privileged-function table with bounds and delays: `PARAMETERS.md`.
@@ -219,8 +224,8 @@ Full privileged-function table with bounds and delays: `PARAMETERS.md`.
 | Dependency | Trust | Failure handling |
 |---|---|---|
 | Uniswap v4 PoolManager | Full (canonical deployment) | — |
-| Price oracle (Chainlink on mainnet, mock on testnet) | Bounded: used for valuation and safety bounds | Staleness/deviation checks; swaps never revert; degraded settlement path |
-| Reference pool (for rebalance swaps) | Minimal: output checked against oracle `minOut` | Rebalance reverts if bound violated |
+| Price oracle (mock in current demo scripts) | Bounded: used for valuation and safety bounds | Staleness/deviation checks; unavailable oracle prevents settlement in this build |
+| Reference pool (for rebalances) | Minimal: output checked against the oracle-derived price limit | Fixed at construction; a bad/unavailable pool can skip balancing or block curator rebalances |
 | ERC-20 tokens | Standard, non-rebasing, no fee-on-transfer | `beforeInitialize` cannot detect these; deployment config must whitelist — documented in `SECURITY.md` |
 
 ---
@@ -235,8 +240,8 @@ uncontaminated.
 
 ## 9. Off-chain components
 
-| Component | Purpose | Required for MVP |
+| Component | Purpose | Current status |
 |---|---|---|
-| Keeper script (`script/Keeper.s.sol` or `app/keeper`) | Calls `settlePeriod` after boundary; `keeperRebalance` when eligible | Yes (demo) |
-| `analysis/` replay | Reproduces evidence table | Yes (pitch) |
-| `app/` dashboard | Visualises periods, grade, flows, ranges | Yes (pitch), built last |
+| `script/Keeper.s.sol` | Permissionless `settlePeriod` submission after the boundary | Implemented; no keeper rebalance |
+| `analysis/` replay | Reproduces the illustrative evidence table | Not implemented |
+| `app/` dashboard | Visualises periods, grade, flows, ranges | Not implemented |

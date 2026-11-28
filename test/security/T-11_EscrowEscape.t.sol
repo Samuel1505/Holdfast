@@ -31,7 +31,7 @@ contract T11EscrowEscapeTest is HoldfastFixture {
         assertGt(r.feeQuote, 0);
         vm.prank(curator);
         vm.expectRevert(IHoldfastVault.ZeroAmount.selector);
-        vault.claimCuratorFees();
+        book.claimCuratorFees();
         assertGt(lens.curatorInfo().escrowQuote, 0, "it sits in escrow, a claim of the pool, not payable");
     }
 
@@ -46,7 +46,7 @@ contract T11EscrowEscapeTest is HoldfastFixture {
             assertEq(c.payable0 + c.payable1, 0, "nothing was left to vest or claim");
             vm.prank(curator);
             vm.expectRevert(IHoldfastVault.ZeroAmount.selector);
-            vault.claimCuratorFees();
+            book.claimCuratorFees();
         }
     }
 

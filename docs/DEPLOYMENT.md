@@ -1,7 +1,8 @@
 # DEPLOYMENT.md — Local, testnet, verification
 
-> Status: Procedure. Addresses are NEVER typed from memory: a human fills `script/config/<chain>.json` from
-> official sources (Uniswap deployments docs, Chainlink data-feeds directory, block explorer).
+> Status: Procedure for the reduced demo build. Addresses are NEVER typed from memory: a human fills
+> `poolManager` from the official Uniswap v4 deployments page. The current deploy script always deploys
+> mock tokens and a mock oracle; it is not a production deployment.
 
 ---
 
@@ -19,84 +20,81 @@
 PRIVATE_KEY=                 # deployer (testnet only; never a real key in repo)
 CURATOR_PRIVATE_KEY=         # demo curator
 KEEPER_PRIVATE_KEY=          # demo keeper
+HOLDFAST_CHAIN=unichain-sepolia
 UNICHAIN_SEPOLIA_RPC_URL=
 UNICHAIN_RPC_URL=
-ETHERSCAN_API_KEY=           # or the Unichain explorer's key, per verification method
+ETHERSCAN_API_KEY=           # not required by the current Sourcify verification flow
 ```
 
-## 3. Config file schema — `script/config/<chain>.json`
+## 3. Config file — `script/config/<chain>.json`
 
-```json
-{
-  "poolManager": "0x… (official v4 PoolManager for this chain)",
-  "create2Deployer": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
-  "token0": "0x…", "token1": "0x…",
-  "deployMockTokens": true,
-  "oracle": { "type": "mock | chainlink", "feed": "0x…", "sequencerFeed": "0x…", "invert": false },
-  "referencePool": { "deploy": true, "fee": 500, "tickSpacing": 10, "hooks": "0x0000000000000000000000000000000000000000" },
-  "pool": { "fee": 3000, "tickSpacing": 60, "initialSqrtPriceX96": "…" },
-  "benchmarkHalfWidthTicks": 120,
-  "params": { "periodLength": 3600, "performanceFeeBps": 2000, "seniorTargetBps": 500, "minJuniorBps": 2000,
-              "benchmarkBps": 10, "minBondBps": 200, "bondUnlockPeriods": 2, "maxOracleAge": 3600,
-              "maxOracleOutage": 86400, "maxOracleDeviationBps": 50, "maxSwapBps": 5000,
-              "maxSwapSlippageBps": 30, "rebalanceCooldown": 900, "paramDelay": 0 },
-  "roles": { "owner": "0x…", "guardian": "0x…", "curator": "0x…" },
-  "seed": { "amount0": "…", "amount1": "…" },
-  "bond": "…"
-}
-```
+The currently consumed fields are `chainId`, `poolManager`, `params.periodLength`,
+`params.performanceFeeBps`, `params.seniorTargetBps`, `params.minJuniorBps`,
+`params.benchmarkBps`, `params.minBondBps`, `params.rebalanceCooldown`, `seed.amount0`,
+`seed.amount1`, `bond`, and `referenceLiquidity`. `poolManager` must be a human-verified, nonzero
+address. Other fields retained in the sample JSON are not read by `Deploy.s.sol`; do not infer support
+for custom tokens, a Chainlink oracle, roles, pool parameters, or a configurable reference pool from
+their presence.
 
 ## 4. Deployment sequence (`script/Deploy.s.sol`)
 
-1. Load config; assert `poolManager` has code.
-2. (testnet) deploy mock tokens if `deployMockTokens`; sort into `token0 < token1`.
-3. Deploy oracle (`MockPriceOracle` or `ChainlinkOracleAdapter`).
-4. Mine hook salt (`MineHookSalt.s.sol` → `HookMiner.find(create2Deployer, FLAGS, creationCode, args)`);
-   deploy `HoldfastHook{salt}` with `(poolManager, initializer = deployer)`; assert address flags.
-5. Deploy `HoldfastSettlement()` (stateless, no arguments); its address goes into the vault's constructor as an
-   immutable and is never changed (ADR-031a). After the vault, deploy `HoldfastLens(vault)`.
-   Decide the reference pool's identity (hook, fee, tick spacing) first: it is a constructor argument of the vault
-   (`VaultConfig.referencePool`, ADR-033); the pool itself is created and funded in step 7, after the vault.
-   Deploy `HoldfastVault(poolManager, hook, settlement, token0, token1, fee, tickSpacing, benchmarkHalfWidthTicks, oracle, params,
-   roles)`. Its constructor deploys both `TrancheToken`s (`hfSTABLE`, `hfACTIVE`) with the vault as immutable
-   minter, so no address prediction or set-once minter exists.
-6. `hook.bindVault(vault)`.
-7. Reference pool: deploy/initialize a no-hook pool and add deep liquidity (testnet), or use the configured one.
-8. `vault.initialize(initialSqrtPriceX96)` → initializes the curated pool (hook `beforeInitialize` checks).
-9. Curator posts bond: `vault.postBond(bond)`, sized at least `minBondBps` of the seed value so that
-   `curatorActive` is true when period 0 opens (ADR-019).
-10. `vault.seed(amount0, amount1)` (owner, once) → creates vault + benchmark positions, mints seed ActiveLP, and
-    **opens period 0**.
-11. Write `deployments/<chain>.json`: every address, deploy block, git commit, config hash.
+1. Load config, check `chainId`, require a nonzero `poolManager`, and require deployed code at that address.
+2. Deploy two mock 18-decimal tokens, sort them by address, and deploy `MockPriceOracle` at price 1.0.
+3. Mine and deploy the hook by calling the deterministic CREATE2 factory directly, then bind it to
+   the later vault. This keeps Foundry's simulation and broadcast deployment addresses identical.
+4. Deploy `HoldfastSettlement`. Deploy `HoldfastFlows` first, using the predicted vault address; it creates
+   both tranche tokens and is their sole minter (ADR-035).
+5. Deploy the vault with the flows book, fixed 0x0-hook reference-pool key (fee 500, spacing 10), and
+   compiled demo defaults. Its constructor deploys the non-custodial `HoldfastCurator` book. Deploy the
+   lens and bind the hook.
+6. Deploy v4 test routers, initialize and fund the no-hook reference pool at price 1.0, then initialize the
+   curated pool at price 1.0. These are demo dependencies, not production router recommendations.
+7. The curator key posts the bond through `vault.curatorBook().postBond`; the deployer then seeds the vault,
+   which creates both positions and opens period 0.
+8. The script prints and writes the addresses and pool IDs to `deployments/<chain>.json`.
+
+The reference-pool key is fixed at vault construction and cannot be changed. If that pool is unusable, a
+new vault is required. `Deploy.s.sol` currently deploys its own mock token pair and mock oracle even when
+run against a live PoolManager, so the resulting Sepolia deployment is demo-only (Q-1).
 
 ## 5. Seeding rules
 
-- Seed MUST be ActiveLP (residual claimant) and at least `100 × minRequestQuote` in value, to make share-price
-  manipulation (T-09) uneconomic and give the benchmark non-trivial liquidity (`minBenchmarkLiquidity`).
+- Seed MUST be ActiveLP (residual claimant) and at least `100 × minRequestQuote` in value, to raise the cost
+  of share-price manipulation (T-09) and satisfy the benchmark-liquidity guard.
 - Seed shares are held by the deployer; they are ordinary ActiveLP shares.
+- User deposit and withdrawal requests have no minimum-size or TVL cap in this build.
 
 ## 6. Verification
 
-- `forge script script/Deploy.s.sol --rpc-url $UNICHAIN_SEPOLIA_RPC_URL --broadcast --verify` with the
-  explorer's verifier settings (Blockscout/Etherscan-compatible — confirm from Unichain docs).
-- Post-deploy checks (`script/Verify.s.sol`): hook flags, binding, pool initialized, positions exist with
-  expected salts, `beforeAddLiquidity` rejects a router add, donate reverts, I-01 holds.
+- `make deploy-sepolia` broadcasts the deployment and then runs `make verify-sepolia`.
+- `make verify-sepolia` runs the read-only protocol checks and submits all deployment contracts to
+  Sourcify. The deploy script uses `--resume` for verification, so it does not broadcast a second
+  deployment.
+- Post-deploy checks: run
+  `HOLDFAST_CHAIN=unichain-sepolia forge script script/Verify.s.sol:Verify --rpc-url $UNICHAIN_SEPOLIA_RPC_URL`
+  without `--broadcast`. It checks hook flags/binding, pool initialization and positions, external add and
+  donate rejection, and the I-01/I-02 accounting identities. The probe routers are ephemeral to that
+  read-only script simulation.
+- All 13 deployed contracts have Sourcify full matches on chain 1301. The Unichain Sepolia Blockscout
+  verification API returned HTTP 429 during this deployment; its `is_verified` flag remains false.
 
-## 7. Deployed addresses (fill at M9)
+## 7. Deployed addresses
 
-| Contract | Unichain Sepolia address | Tx |
+| Contract / pool | Unichain Sepolia address / ID | Deployment or initialization tx |
 |---|---|---|
-| HoldfastHook | | |
-| HoldfastVault | | |
-| hfSTABLE | | |
-| hfACTIVE | | |
-| Oracle | | |
-| Reference pool id | | |
-| Curated pool id | | |
+| PoolManager (official) | [`0x00B036B58a818B1BC34d502D3fE730Db729e62AC`](https://unichain-sepolia.blockscout.com/address/0x00B036B58a818B1BC34d502D3fE730Db729e62AC) | Existing protocol contract |
+| HoldfastHook | [`0x1a1066fa2b591bc3B1FAa25731505738c2c628E0`](https://unichain-sepolia.blockscout.com/address/0x1a1066fa2b591bc3B1FAa25731505738c2c628E0) | [0x0e9359fd21c165ad39d6fa42d83ba4e5a9be88aff2b2b308565ea006d091b072](https://unichain-sepolia.blockscout.com/tx/0x0e9359fd21c165ad39d6fa42d83ba4e5a9be88aff2b2b308565ea006d091b072) |
+| HoldfastSettlement | [`0x10DFa1F36FEDB68DC59aF38E26bbD5B92C937A0F`](https://unichain-sepolia.blockscout.com/address/0x10DFa1F36FEDB68DC59aF38E26bbD5B92C937A0F) | [0xf4b6e130b4693e69e5dc5a96df688b5e34df497a9985d7ba037787f08fafd90b](https://unichain-sepolia.blockscout.com/tx/0xf4b6e130b4693e69e5dc5a96df688b5e34df497a9985d7ba037787f08fafd90b) |
+| HoldfastFlows | [`0x3562F06CE90f15b3BcbE66CE27e6DC646e594f5d`](https://unichain-sepolia.blockscout.com/address/0x3562F06CE90f15b3BcbE66CE27e6DC646e594f5d) | [0x1018188946aa31581868049a218bf34045cfbac2c0baf26743c64749df15b58f](https://unichain-sepolia.blockscout.com/tx/0x1018188946aa31581868049a218bf34045cfbac2c0baf26743c64749df15b58f) |
+| HoldfastVault | [`0x74ee86D64fFA8f236C0F326a286De651F9f18919`](https://unichain-sepolia.blockscout.com/address/0x74ee86D64fFA8f236C0F326a286De651F9f18919) | [0x66d7a35f8711e5312b26c7c0dd3cd0bf391045676051932d428673cb3aee1405](https://unichain-sepolia.blockscout.com/tx/0x66d7a35f8711e5312b26c7c0dd3cd0bf391045676051932d428673cb3aee1405) |
+| hfSTABLE | [`0x842469e2C1A781dAa5f5c90fE10CE1633302a86f`](https://unichain-sepolia.blockscout.com/address/0x842469e2C1A781dAa5f5c90fE10CE1633302a86f) | Created in HoldfastFlows tx above |
+| hfACTIVE | [`0x24B36D285c304fA795eA7502C42b45e80E4FEe43`](https://unichain-sepolia.blockscout.com/address/0x24B36D285c304fA795eA7502C42b45e80E4FEe43) | Created in HoldfastFlows tx above |
+| Oracle (mock) | [`0xB4a2dE45b0C9b2B61d7dA5BaC887EC4612e1697e`](https://unichain-sepolia.blockscout.com/address/0xB4a2dE45b0C9b2B61d7dA5BaC887EC4612e1697e) | [0xe0b30995559e0d75e794ef18504e89e0ad2cdfc1c394276d5661f60397fd164a](https://unichain-sepolia.blockscout.com/tx/0xe0b30995559e0d75e794ef18504e89e0ad2cdfc1c394276d5661f60397fd164a) |
+| Reference pool id | `0x6525b01236dd2a63322e47fd081d0856c1bc473d49010305e2d8b017442ebaad` | [0xd79a36eddba0844e93281a24a8b431fd1a25848060bea3fd45ed149af7c75dca](https://unichain-sepolia.blockscout.com/tx/0xd79a36eddba0844e93281a24a8b431fd1a25848060bea3fd45ed149af7c75dca) |
+| Curated pool id | `0x46aa655379b1b08b6a66cda7ea157088bcfe3035fc20dad72bf3474031189af8` | [0xd139a5e34fa51193e397d80439a5d08535c7a930180af9f748d8dfb6742d166e](https://unichain-sepolia.blockscout.com/tx/0xd139a5e34fa51193e397d80439a5d08535c7a930180af9f748d8dfb6742d166e) |
 
 ## 8. Keeper
 
-`script/Keeper.s.sol` (or a small TS script in `app/keeper`) loops:
-- if `block.timestamp ≥ periodEnd` → `settlePeriod()` (retry next block on `SpotDeviationTooHigh`);
-- if `keeperEligible()` → `keeperRebalance()`.
-For the demo, keeper and curator run from separate keys.
+`script/Keeper.s.sol` can submit `settlePeriod()` once `periodEnd` has passed. Any account may settle;
+retry if the spot-deviation guard reverts. Keeper rebalance and `keeperEligible` automation are not
+implemented in this build (ADR-035).

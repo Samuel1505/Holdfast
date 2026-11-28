@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+import {PairAmounts} from "src/types/HoldfastTypes.sol";
 import {HoldfastFixture} from "../utils/HoldfastFixture.sol";
 import {PoolHandler} from "./handlers/PoolHandler.sol";
 import {CuratorHandler} from "./handlers/CuratorHandler.sol";
@@ -38,13 +39,13 @@ contract CuratorInvariants is HoldfastFixture {
 
     /// @dev I-02: the ledger conserves value against the vault's own valuation at the last settlement, exactly.
     function invariant_I02_ledgerEqualsLiveAssets() public view {
-        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = vault.ledger();
+        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = lens.ledger();
         assertEq(s + j + e, v0 + b0, "I-02: S + J + E == A");
     }
 
     /// @dev Until the waterfall (M5) StableLP is untouched; a settlement is only ever a residual to ActiveLP.
     function invariant_stableClaimIsZeroUntilTheWaterfall() public view {
-        (uint256 s,,,,) = vault.ledger();
+        (uint256 s,,,,) = lens.ledger();
         assertEq(s, 0);
     }
 
@@ -67,6 +68,16 @@ contract CuratorInvariants is HoldfastFixture {
     /// @dev I-05: vested balance grows only when there was escrow to vest.
     function invariant_I05_payableOnlyFromVestedEscrow() public view {
         assertEq(curatorHandler.payableWithoutEscrow(), 0);
+    }
+
+    /// @dev I-13: the curator contract's books of the bond, the escrow and the vested balance equal the vault's buckets, exactly.
+    function invariant_I13_curatorBooksReconcileWithTheVault() public view {
+        (,,,, uint256 bond1, uint256 escrow, PairAmounts memory vested) = book.snapshot();
+        assertEq(bond1, lens.buckets().bond1, "I-13: bond");
+        (,, uint256 e,,) = lens.ledger();
+        assertEq(escrow, e, "I-13: escrow");
+        assertEq(vested.amount0, lens.buckets().curatorPayable.amount0, "I-13: vested0");
+        assertEq(vested.amount1, lens.buckets().curatorPayable.amount1, "I-13: vested1");
     }
 
     /// @dev I-01 with the bond and the vested bucket in play, and the vault holds no ERC-20.

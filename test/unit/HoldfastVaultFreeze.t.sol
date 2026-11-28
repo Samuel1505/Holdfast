@@ -84,8 +84,8 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
         _freezeNow();
 
         FrozenQuantities memory f = lens.frozenQuantities();
-        FrozenPosition memory v = _liveFrozen(vault.vaultLower(), vault.vaultUpper(), vault.VAULT_SALT());
-        FrozenPosition memory b = _liveFrozen(vault.benchLower(), vault.benchUpper(), vault.BENCHMARK_SALT());
+        FrozenPosition memory v = _liveFrozen(vault.vaultLower(), vault.vaultUpper(), bytes32(uint256(1)));
+        FrozenPosition memory b = _liveFrozen(vault.benchLower(), vault.benchUpper(), bytes32(uint256(2)));
         assertEq(f.vault.lower, v.lower);
         assertEq(f.vault.upper, v.upper);
         assertEq(f.vault.liquidity, v.liquidity);
@@ -215,5 +215,5 @@ contract HoldfastVaultFreezeTest is HoldfastFixture {
 
     /// @dev Slot of `_frozen` in `HoldfastVault` (`forge inspect HoldfastVault storage-layout`); the first test above
     ///      fails loudly if the layout moves.
-    uint256 internal constant FROZEN_SLOT = 23;
+    uint256 internal constant FROZEN_SLOT = 21;
 }

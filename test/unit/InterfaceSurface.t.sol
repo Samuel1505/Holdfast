@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 
+import {IHoldfastCurator} from "src/interfaces/IHoldfastCurator.sol";
 import {IHoldfastHook} from "src/interfaces/IHoldfastHook.sol";
 import {IHoldfastLens} from "src/interfaces/IHoldfastLens.sol";
 import {IHoldfastVault} from "src/interfaces/IHoldfastVault.sol";
@@ -67,11 +68,11 @@ contract InterfaceSurfaceTest is Test {
         );
         assertEq(IHoldfastVault.keeperRebalance.selector, bytes4(keccak256("keeperRebalance()")));
         assertEq(IHoldfastVault.setPolicy.selector, bytes4(keccak256("setPolicy((uint24,uint24,uint24,uint32,bool))")));
-        assertEq(IHoldfastVault.postBond.selector, bytes4(keccak256("postBond(uint256)")));
-        assertEq(IHoldfastVault.requestBondWithdrawal.selector, bytes4(keccak256("requestBondWithdrawal(uint256)")));
-        assertEq(IHoldfastVault.executeBondWithdrawal.selector, bytes4(keccak256("executeBondWithdrawal()")));
-        assertEq(IHoldfastVault.retire.selector, bytes4(keccak256("retire()")));
-        assertEq(IHoldfastVault.claimCuratorFees.selector, bytes4(keccak256("claimCuratorFees()")));
+        assertEq(IHoldfastCurator.postBond.selector, bytes4(keccak256("postBond(uint256)")));
+        assertEq(IHoldfastCurator.requestBondWithdrawal.selector, bytes4(keccak256("requestBondWithdrawal(uint256)")));
+        assertEq(IHoldfastCurator.executeBondWithdrawal.selector, bytes4(keccak256("executeBondWithdrawal()")));
+        assertEq(IHoldfastCurator.retire.selector, bytes4(keccak256("retire()")));
+        assertEq(IHoldfastCurator.claimCuratorFees.selector, bytes4(keccak256("claimCuratorFees()")));
     }
 
     function test_vault_settlementAndHookFacingSelectors_matchSpec() public pure {
@@ -88,7 +89,7 @@ contract InterfaceSurfaceTest is Test {
         assertEq(IHoldfastVault.applyReferencePool.selector, bytes4(keccak256("applyReferencePool()")));
         assertEq(IHoldfastVault.setGuardian.selector, bytes4(keccak256("setGuardian(address)")));
         assertEq(IHoldfastVault.sweepUnaccounted.selector, bytes4(keccak256("sweepUnaccounted(address)")));
-        assertEq(IHoldfastVault.replaceCurator.selector, bytes4(keccak256("replaceCurator(address)")));
+        assertEq(IHoldfastCurator.replaceCurator.selector, bytes4(keccak256("replaceCurator(address)")));
         assertEq(IHoldfastVault.pause.selector, bytes4(keccak256("pause()")));
         assertEq(IHoldfastVault.unpause.selector, bytes4(keccak256("unpause()")));
     }

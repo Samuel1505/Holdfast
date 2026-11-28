@@ -44,10 +44,10 @@ contract HoldfastInvariants is HoldfastFixture {
     function invariant_I03_activeLiquidityIsVaultPlusBenchmark() public view {
         (, int24 tick,,) = manager.getSlot0(vault.poolId());
         (uint128 vl,,) = manager.getPositionInfo(
-            vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), vault.VAULT_SALT()
+            vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), bytes32(uint256(1))
         );
         (uint128 bl,,) = manager.getPositionInfo(
-            vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), vault.BENCHMARK_SALT()
+            vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), bytes32(uint256(2))
         );
         uint256 expected;
         if (vault.vaultLower() <= tick && tick < vault.vaultUpper()) expected += vl;
@@ -59,10 +59,10 @@ contract HoldfastInvariants is HoldfastFixture {
     ///      positions put there, so nothing foreign was ever initialised at those ticks.
     function invariant_I03_noForeignLiquidityAtAttemptedTicks() public view {
         (uint128 vl,,) = manager.getPositionInfo(
-            vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), vault.VAULT_SALT()
+            vault.poolId(), address(vault), vault.vaultLower(), vault.vaultUpper(), bytes32(uint256(1))
         );
         (uint128 bl,,) = manager.getPositionInfo(
-            vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), vault.BENCHMARK_SALT()
+            vault.poolId(), address(vault), vault.benchLower(), vault.benchUpper(), bytes32(uint256(2))
         );
         int24[] memory ticks = handler.attemptedTicks();
         for (uint256 i; i < ticks.length; ++i) {
@@ -112,7 +112,7 @@ contract HoldfastInvariants is HoldfastFixture {
     ///      while grading did not exist): `S + J + E` is exactly the vault's own valuation of its assets at the last
     ///      settlement. StableLP stays at zero until the waterfall (M5): a settlement is a residual to ActiveLP.
     function invariant_I02_ledgerEqualsLiveAssets_andStableIsUntouched() public view {
-        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = vault.ledger();
+        (uint256 s, uint256 j, uint256 e, uint256 v0, uint256 b0) = lens.ledger();
         assertEq(s + j + e, v0 + b0, "I-02: S + J + E == A");
         assertEq(s, 0);
         assertEq(e, 0, "no bond is posted in this suite, so no curator is liable and no fee accrues");

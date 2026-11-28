@@ -57,4 +57,21 @@ interface IHoldfastLens {
     function periodRecord(
         uint64 index
     ) external view returns (PeriodRecord memory);
+
+    /// @notice The claim ledger as of the last settlement (seed values until the first settlement).
+    /// @return stableQuote S, quote units.
+    /// @return activeQuote J, quote units.
+    /// @return escrowQuote E (unvested), quote units.
+    /// @return v0Quote V0, quote units.
+    /// @return b0Quote B0, quote units.
+    function ledger()
+        external
+        view
+        returns (uint256 stableQuote, uint256 activeQuote, uint256 escrowQuote, uint256 v0Quote, uint256 b0Quote);
+
+    /// @notice The running period.
+    /// @return index Index of the running period.
+    /// @return start Unix timestamp at which it opened.
+    /// @return end Unix timestamp at which its boundary fires.
+    function currentPeriod() external view returns (uint64 index, uint64 start, uint64 end);
 }

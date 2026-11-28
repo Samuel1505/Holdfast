@@ -36,7 +36,7 @@
     "maxOracleDeviationBps": 50,
     "maxSwapBps": 5000,
     "maxSwapSlippageBps": 30,
-    "rebalanceCooldown": 900,
+    "rebalanceCooldown": 0,
     "paramDelay": 0
   },
   "roles": {
@@ -45,8 +45,9 @@
     "curator": null
   },
   "seed": {
-    "amount0": null,
-    "amount1": null
+    "amount0": "1000000000000000000000",
+    "amount1": "1000000000000000000000"
   },
-  "bond": null
+  "bond": "100000000000000000000",
+  "referenceLiquidity": "1000000000000000000000000"
 }

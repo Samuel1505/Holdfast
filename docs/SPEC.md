@@ -3,6 +3,11 @@
 > Status: **Normative. Highest precedence.** Every behaviour of the system is defined here. Formulas
 > referenced as `A§n` live in `ACCOUNTING.md`. Parameters referenced in `monospace` are defined in
 > `PARAMETERS.md`. Keywords MUST / MUST NOT / SHOULD follow RFC 2119.
+>
+> **Implementation status:** this is the full target specification, not a claim that the current
+> reduced demo build implements every behavior. ADR-035 records intentional omissions and the places
+> where deployed code currently differs (including requests during `Closing`, keeper rebalance, and
+> oracle-free degraded settlement). Those acceptance gaps remain open.
 
 ---
 
@@ -80,8 +85,9 @@ from raw slots (`extsload`); it is not part of custody.
 
 ### 3.3 `TrancheToken`
 
-ERC-20, 18 decimals, created by the vault in its constructor with the vault as immutable minter; `mint`/`burn` callable only by the vault; `burn(amount)` burns only the vault's own
-balance (the withdrawal escrow; ADR-016). Names: "Holdfast StableLP" (`hfSTABLE`),
+ERC-20, 18 decimals, created by `HoldfastFlows` with the flows book as immutable minter; `mint`/`burn` callable only
+by the flows book; `burn(amount)` burns only the flows book's own balance (the withdrawal escrow; ADR-035).
+Names: "Holdfast StableLP" (`hfSTABLE`),
 "Holdfast ActiveLP" (`hfACTIVE`). Standard transfers allowed (shares are composable).
 
 ---
@@ -274,6 +280,9 @@ Executes `rebalance` with: range centred on the oracle tick at `policy.keeperHal
 (passive mode). Emits `KeeperRebalanced`.
 
 ### 7.5 Bond
+*Where these live (ADR-034): `postBond`, `executeBondWithdrawal` and `claimCuratorFees` are on the vault (they move assets);
+`requestBondWithdrawal`, `retire` and `replaceCurator` are on `HoldfastCurator` (`vault.curatorBook()`). Every asset movement
+ends with the vault re-validating `S + J + E == A` and I-13.*
 - `postBond(uint256 amount1)` — anyone may post (typically the curator); held as 6909 `bond1`. Allowed before `seed`.
 - `requestBondWithdrawal(uint256 amount1)` — curator only; executable once `periodIndex ≥ requestPeriodIndex +
   bondUnlockPeriods`, and only if the remaining bond ≥ `⌈minBondBps × A⌉` (`A = S + J + E` at the last settlement), or the
@@ -388,6 +397,9 @@ Used only when the oracle has been unavailable for longer than `maxOracleOutage`
   fail because of the reference pool (rule 3). A skip emits `BenchmarkSwapSkipped(periodIndex, reason)`; a swap emits
   `BenchmarkSwapped`.
 - Add max liquidity for `benchmarkIdle` amounts at the curated pool's spot; leftover stays in `benchmarkIdle`.
+- **Backstop (ADR-032a).** If that adds no liquidity (the swap was skipped or failed and the inventory is still single-sided),
+  the vault emits `BenchmarkRedeployFailed(periodIndex)` and the period that opens is not fee-eligible: a positive grade
+  accrues no fee; a loss is still covered in full. The next settlement that redeploys the benchmark clears the condition.
 - Rebalance the benchmark's size towards `benchmarkBps × A` only via inflows/outflows and this inventory swap. The
   strategy redeploy (§8.9) remains swap-free.
 

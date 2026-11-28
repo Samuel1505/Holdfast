@@ -291,6 +291,8 @@ struct VaultConfig {
     address owner;
     address guardian;
     address curator;
+    // the `HoldfastFlows` epoch book, deployed against this vault's predicted address (ADR-035)
+    address flows;
     // quote units; `1 x 10^dec1` by default (PARAMETERS.md §1)
     uint256 minRequestQuote;
     // v4 liquidity units; non-zero
@@ -411,24 +413,6 @@ struct BenchSwapPlan {
     uint160 sqrtPriceLimitX96;
 }
 
-/// @notice Everything the seed unlock needs, computed before the unlock so the callback does no pricing
-///         (`HoldfastSettlement.planSeed`; the vault fills `payer`).
-struct SeedPlan {
-    address payer;
-    uint256 amount0;
-    uint256 amount1;
-    int24 vaultLower;
-    int24 vaultUpper;
-    uint128 vaultLiquidity;
-    uint256 strategyAmount0;
-    uint256 strategyAmount1;
-    int24 benchLower;
-    int24 benchUpper;
-    uint128 benchLiquidity;
-    uint256 benchAmount0;
-    uint256 benchAmount1;
-}
-
 /// @notice Inputs of `HoldfastSettlement.planSettle`: what the settle unlock needs besides the vault's own reads.
 struct SettleInput {
     // P, the settlement price
@@ -438,23 +422,6 @@ struct SettleInput {
     int24 tickSpacing;
     uint24 benchmarkHalfWidthTicks;
     uint16 maxOracleDeviationBps;
-}
-
-/// @notice Inputs of `HoldfastSettlement.planSeed`.
-struct SeedInput {
-    // raw units contributed
-    uint256 amount0;
-    uint256 amount1;
-    // P at seed, and the curated pool's spot (liquidity is sized at spot, valued at P: ADR-004)
-    uint160 oracleSqrtPriceX96;
-    uint160 spotSqrtPriceX96;
-    int24 tickSpacing;
-    uint24 benchmarkHalfWidthTicks;
-    uint24 keeperHalfWidthTicks;
-    uint16 benchmarkBps;
-    uint16 maxOracleDeviationBps;
-    uint256 minRequestQuote;
-    uint128 minBenchmarkLiquidity;
 }
 
 /// @notice Curator seat state, one storage slot (ADR-033).
@@ -469,6 +436,30 @@ struct CuratorState {
     bool liable;
     // unix seconds of the last curator or keeper rebalance (M7)
     uint64 lastRebalanceAt;
+    // the settlement that opened the running period could not put liquidity back into the benchmark (T-21 backstop): the
+    // period is graded for losses only and earns no fee (ADR-032a)
+    bool benchRedeployFailed;
+}
+
+/// @notice What one settlement did to the curator seat, handed by the vault to `HoldfastCurator` (ADR-034).
+struct SettlementRecord {
+    // the period just settled
+    uint64 periodIndex;
+    // bond drawn to cover a skill loss, raw token1 units
+    uint256 coverBond1;
+    // skill loss covered from the previous escrow, quote units
+    uint256 coverEscrowQuote;
+    // escrow that vested to the curator, quote units
+    uint256 vestQuote;
+    // the new escrow (this period's performance fee), quote units
+    uint256 feeQuote;
+    // the vested escrow as raw tokens credited to the curator's payable balance
+    uint128 vested0;
+    uint128 vested1;
+    // `ceil(minBondBps x A)` at the settlement, raw token1 units
+    uint256 requiredBond1;
+    // the benchmark could not be redeployed (T-21)
+    bool benchRedeployFailed;
 }
 
 /// @notice A pending bond withdrawal (ADR-033); two storage slots.
