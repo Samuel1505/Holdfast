@@ -62,7 +62,12 @@ interface IHoldfastFlows {
     );
     /// @notice An epoch was settled.
     event EpochSettled(
-        uint64 indexed epoch, uint256 withdrawQuote, uint256 fillRatioE18, uint256 stableQuote, uint256 sharesStable, uint256 sharesActive
+        uint64 indexed epoch,
+        uint256 withdrawQuote,
+        uint256 fillRatioE18,
+        uint256 stableQuote,
+        uint256 sharesStable,
+        uint256 sharesActive
     );
 
     // ─── Errors ───────────────────────────────────────────────────────────────────────────────────

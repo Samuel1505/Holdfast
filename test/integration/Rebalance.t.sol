@@ -115,22 +115,26 @@ contract RebalanceIntegrationTest is HoldfastFixture {
             _chop(2, 3e18);
         }
         {
-            (uint128 liqV, uint256 l0, uint256 l1) =
-                manager.getPositionInfo(curatedKey.toId(), address(vault), vault.vaultLower(), vault.vaultUpper(), bytes32(uint256(1)));
-            (uint256 gV0, uint256 gV1) = manager.getFeeGrowthInside(curatedKey.toId(), vault.vaultLower(), vault.vaultUpper());
+            (uint128 liqV, uint256 l0, uint256 l1) = manager.getPositionInfo(
+                curatedKey.toId(), address(vault), vault.vaultLower(), vault.vaultUpper(), bytes32(uint256(1))
+            );
+            (uint256 gV0, uint256 gV1) =
+                manager.getFeeGrowthInside(curatedKey.toId(), vault.vaultLower(), vault.vaultUpper());
             emit log_named_uint("vault liq", liqV);
             emit log_named_uint("vault last0", l0);
             emit log_named_uint("vault inside0", gV0);
             emit log_named_int("vault lower", vault.vaultLower());
             emit log_named_int("spot tick", _tick());
-            (uint128 liqB, uint256 m0,) =
-                manager.getPositionInfo(curatedKey.toId(), address(vault), vault.benchLower(), vault.benchUpper(), bytes32(uint256(2)));
+            (uint128 liqB, uint256 m0,) = manager.getPositionInfo(
+                curatedKey.toId(), address(vault), vault.benchLower(), vault.benchUpper(), bytes32(uint256(2))
+            );
             (uint256 gB0,) = manager.getFeeGrowthInside(curatedKey.toId(), vault.benchLower(), vault.benchUpper());
             emit log_named_uint("bench liq", liqB);
             emit log_named_uint("bench last0", m0);
             emit log_named_uint("bench inside0", gB0);
             emit log_named_int("bench lower", vault.benchLower());
-            l1; gV1;
+            l1;
+            gV1;
         }
         PeriodRecord memory b = _closePeriod();
         emit log_named_int("grade", b.gradeQuote);

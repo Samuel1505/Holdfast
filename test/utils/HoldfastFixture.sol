@@ -121,7 +121,8 @@ abstract contract HoldfastFixture is Deployers {
     function _baseConfig() internal returns (VaultConfig memory) {
         // The flows book is deployed first, against the vault's predicted address (ADR-035): the next deployment from this
         // contract is the vault.
-        flows = new HoldfastFlows(vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1), address(token1));
+        flows =
+            new HoldfastFlows(vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1), address(token1));
         return VaultConfig({
             poolManager: address(manager),
             hook: address(hook),

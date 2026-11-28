@@ -823,7 +823,6 @@ interface IHoldfastVault {
 
     // ─── Views: SPEC.md §9 ────────────────────────────────────────────────────────────────────────
 
-
     /// @notice Lifecycle state of the running period.
     function state() external view returns (PeriodState);
 
@@ -836,7 +835,6 @@ interface IHoldfastVault {
         external
         view
         returns (uint256 vQuote, uint256 bQuote, uint256 aQuote, uint160 sqrtPriceX96);
-
 
     /// @notice Price per share of a tranche as of the last settlement.
     /// @dev Rounds down. Quote units per 1e18 shares, scaled by 1e18 (`PPS_SCALE`).

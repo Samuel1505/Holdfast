@@ -17,9 +17,22 @@ import {TrancheToken} from "./tokens/TrancheToken.sol";
 interface IFlowsVault {
     function periodIndex() external view returns (uint64);
     function state() external view returns (PeriodState);
-    function extsload(bytes32 startSlot, uint256 nSlots) external view returns (bytes32[] memory values);
-    function pullDeposit(address payer, FlowBucket bucket, uint256 amount0, uint256 amount1) external;
-    function payFromBucket(FlowBucket bucket, address to, uint256 amount0, uint256 amount1) external;
+    function extsload(
+        bytes32 startSlot,
+        uint256 nSlots
+    ) external view returns (bytes32[] memory values);
+    function pullDeposit(
+        address payer,
+        FlowBucket bucket,
+        uint256 amount0,
+        uint256 amount1
+    ) external;
+    function payFromBucket(
+        FlowBucket bucket,
+        address to,
+        uint256 amount0,
+        uint256 amount1
+    ) external;
 }
 
 /// @title HoldfastFlows
@@ -231,9 +244,10 @@ contract HoldfastFlows is IHoldfastFlows {
         bytes32[] memory led = v.extsload(bytes32(uint256(13)), 2);
         uint256 params = uint256(v.extsload(bytes32(uint256(18)), 1)[0]);
         uint256 periodStart = uint64(uint256(v.extsload(bytes32(uint256(2)), 1)[0]) >> 168);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint16 seniorTargetBps = uint16(params >> 48);
         (uint256 s, uint256 j) = Waterfall.allocate(
-            // forge-lint: disable-next-line(unsafe-typecast)
-            d1Quote, uint256(led[0]), uint256(led[1]), uint16(params >> 48), block.timestamp - periodStart
+            d1Quote, uint256(led[0]), uint256(led[1]), seniorTargetBps, block.timestamp - periodStart
         );
         // `minJuniorBps` is read below.
         // forge-lint: disable-next-line(unsafe-typecast)

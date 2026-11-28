@@ -207,7 +207,7 @@ contract FlowsIntegrationTest is HoldfastFixture {
         uint256 refund = token1.balanceOf(alice) - before1;
         assertApproxEqAbs(refund, 2000e18, 5e18, "the unfilled fifth comes back in kind");
         (uint256 s, uint256 j,,,) = lens.ledger();
-        assertLe(s * 10_000 / (s + j) , 8000, "S / (S + J) respects the cap");
+        assertLe(s * 10_000 / (s + j), 8000, "S / (S + J) respects the cap");
         assertApproxEqAbs(s, 8000e18, 5e18);
         _assertExact();
     }

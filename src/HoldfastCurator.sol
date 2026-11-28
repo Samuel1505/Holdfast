@@ -9,7 +9,14 @@ import {PriceMath} from "./libraries/PriceMath.sol";
 import {RangeLib} from "./libraries/RangeLib.sol";
 import {IHoldfastCurator} from "./interfaces/IHoldfastCurator.sol";
 import {IHoldfastVault} from "./interfaces/IHoldfastVault.sol";
-import {BondWithdrawal, CuratorPolicy, CuratorState, PairAmounts, PeriodState, SettlementRecord} from "./types/HoldfastTypes.sol";
+import {
+    BondWithdrawal,
+    CuratorPolicy,
+    CuratorState,
+    PairAmounts,
+    PeriodState,
+    SettlementRecord
+} from "./types/HoldfastTypes.sol";
 
 /// @dev The vault reads the seat needs: its owner, its running period, and raw storage for one parameter.
 interface IVaultSeatReads {
@@ -33,8 +40,18 @@ interface IVaultSeatReads {
 ///      `retire`, `replaceCurator`) move no asset and touch only this contract's state.
 /// @dev The vault's book primitives (ADR-035).
 interface IBookVault {
-    function pullDeposit(address payer, FlowBucket bucket, uint256 amount0, uint256 amount1) external;
-    function payFromBucket(FlowBucket bucket, address to, uint256 amount0, uint256 amount1) external;
+    function pullDeposit(
+        address payer,
+        FlowBucket bucket,
+        uint256 amount0,
+        uint256 amount1
+    ) external;
+    function payFromBucket(
+        FlowBucket bucket,
+        address to,
+        uint256 amount0,
+        uint256 amount1
+    ) external;
 }
 
 contract HoldfastCurator is IHoldfastCurator {
@@ -264,7 +281,9 @@ contract HoldfastCurator is IHoldfastCurator {
         uint64 end = uint64(uint256(v.extsload(bytes32(uint256(2)), 1)[0]));
         // A rebalance after the boundary but before the freeze would change what the freeze reads.
         // forge-lint: disable-next-line(block-timestamp)
-        if (state != PeriodState.Open || block.timestamp >= end) revert IHoldfastVault.InvalidState(PeriodState.Closing);
+        if (state != PeriodState.Open || block.timestamp >= end) {
+            revert IHoldfastVault.InvalidState(PeriodState.Closing);
+        }
         if (sqrtPriceX96 == 0) revert IHoldfastVault.OracleUnavailable();
         bytes32[] memory p = v.extsload(SLOT_PARAMS_WORD0, 2);
         uint256 deviation = PriceMath.deviationBps(spotSqrtPriceX96, sqrtPriceX96);
