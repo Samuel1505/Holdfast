@@ -235,6 +235,10 @@ struct CuratorPolicy {
 
 ### 7.2 `rebalance(RebalanceParams calldata p)` — curator only
 
+> **Reduced build (ADR-035 §5):** the shipped signature is `rebalance(int24 lower, int24 upper)`. The curator chooses the range
+> only; the swap direction and amount are computed by the engine (deterministic, oracle-bounded, on the reference pool), and
+> there is no `minAmountOut` or `deadline`. The struct below is the full-spec target.
+
 ```solidity
 struct RebalanceParams {
     int24   newLower;

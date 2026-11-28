@@ -18,3 +18,4 @@ app/.next/
 analysis/out/
 analysis/data/raw_*
 demo-output.md
+demo-live-out/

@@ -54,16 +54,21 @@ inside the script simulation and uses `vm.warp`; it does not start Anvil, broadc
 
 ## 5. Sepolia execution log
 
-| Step | Tx hash | Note |
-|---|---|---|
-| External add rejected | — | Not run |
-| Scenario A settle | — | Not run |
-| Scenario B settle | — | Not run |
-| Scenario C settle | — | Not run |
+Run with `script/demo-live.sh` (`script/DemoLive.s.sol`) against the demo deployment on 2026-11-28, real 600-second periods,
+mock tokens and mock oracle. Every settlement asserted `S + J + E == A` on-chain state and the scenario outcome.
+Owner key plays alice, bob and trader; the curator key is separate. Curator rebalance txs: B [`0x31e41a8a…`](https://unichain-sepolia.blockscout.com/tx/0x31e41a8a043cf33eed2b5bfa38d420acbafb99d2960f18adf20714b558b8654c), [`0x9ebd3b41…`](https://unichain-sepolia.blockscout.com/tx/0x9ebd3b41fac7527d9fd01110e9aae1d44e8ccb3e65717c6918bc76cc3d3200e9), [`0x7d74fc4b…`](https://unichain-sepolia.blockscout.com/tx/0x7d74fc4b3a0caa51240412e2ab17400c56a0a7341a8744659bf79671e5becc61).
 
-The current deployment script is a mock-token/mock-oracle demo deployment only. There is no phased
-live scenario runner; each on-chain scenario would need to be submitted separately across real
-600-second periods.
+| Step | Tx | Note |
+|---|---|---|
+| External add rejected | — | Not run on Sepolia (covered by T-01 in the test suite) |
+| Setup: deposits settled, shares claimed (period 0) | [`0xe50c4250…`](https://unichain-sepolia.blockscout.com/tx/0xe50c4250ef213ae19efdc0c3244175cb797219ec0f906ce5c6f0913fb5a81cc6) | StableLP 200, ActiveLP 400 live |
+| Scenario A settle (period 1) | [`0x047d314a…`](https://unichain-sepolia.blockscout.com/tx/0x047d314aedc489215e4ed516565090bf19f1eedb3ac92668a4de263e6062594b) | grade +0.0359e18, fee 0.00719e18 escrowed |
+| Scenario B settle (period 2) | [`0x7701d55e…`](https://unichain-sepolia.blockscout.com/tx/0x7701d55e71b1ff79d25f50db3c205376d57dfd8a22e5f4c8107214460209013d) | grade −34.24e18; escrow clawed back 0.00719e18, bond pays 34.23e18 (100 → 65.77) |
+| Scenario C settle (period 3) | [`0x2ad41a67…`](https://unichain-sepolia.blockscout.com/tx/0x2ad41a6749163cf87fb26f5db8a58c8ae734d443c11d850af409b4e7af4cdc99) | market drop −8%; ActiveLP absorbs; StableLP withdrawal paid in kind, value intact |
+| Scenario C StableLP claim | [`0x899ff148…`](https://unichain-sepolia.blockscout.com/tx/0x899ff14831c9a9c5ffe2f58f7ee6dbc9b23d9bd13245ce06d8f5aaddf7a49689) | paid 200.000666…e18 vs claim 200.000666…e18 |
+
+Full hashes are in the linked explorer URLs. The first run was interrupted twice by local DNS failures before settlement; the
+driver was resumed from the unsettled period each time (`RESUME=`), with no action repeated.
 
 ## 6. Dashboard spec (`app/`)
 
