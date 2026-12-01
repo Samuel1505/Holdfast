@@ -298,24 +298,100 @@ Show the real contract topology, custody boundaries and call flows, so engineers
 **One vault, one pool, one curator, with custody and computation kept apart.**
 
 **Slide Content**
-*Components (the real ones):*
-- **HoldfastHook** (thin): gating, boundary trigger, range/period mirror.
-- **HoldfastVault**: sole liquidity owner and custodian of ERC-6909 claims; runs `rebalance` and `settlePeriod`.
-- **HoldfastFlows**: epoch requests, share pricing, waterfall; sole minter/burner of `hfSTABLE` / `hfACTIVE`. **Non-custodial.**
-- **HoldfastSettlement**: stateless engine (grade, cover, plans); reads the vault through fixed-slot `extsload`.
-- **HoldfastCurator**: bond/escrow books, policy, withdrawal timer. **Non-custodial.**
-- **HoldfastLens**: stateless struct views.
-- **Uniswap v4 PoolManager** + **reference pool** (rebalance swaps) + **IPriceOracle**.
 
-*Core flows:*
-- Swap → PoolManager → `hook.beforeSwap` → (after period end) `vault.onBoundary()` freeze.
-- Settle → vault → Settlement engine (compute) → Flows / Curator (books) → vault moves assets and **re-validates `S + J + E == A`** before commit.
-- Custody: all assets are either liquidity in two positions or ERC-6909 claims owned by the vault.
+Diagram A is the main slide visual: components, custody and who calls whom. It is drawn from the contracts in `src/` (call sites: `HoldfastVault.sol` `settlePeriod`/`rebalance`/`onBoundary`, `HoldfastHook.sol` `beforeSwap`, `HoldfastFlows.sol` `requestDeposit`).
 
-*Why the split:* the vault sits at 24,563 B of the 24,576 B EIP-170 limit (13 B margin), which forced computation, epoch and curator logic into separate contracts. Docs call this out openly.
+**Diagram A: components and custody**
+
+```mermaid
+flowchart TB
+    subgraph USERS["Actors"]
+        DEP["Depositors<br/>StableLP or ActiveLP"]
+        CUR["Curator<br/>range and bond only"]
+        KEEP["Anyone / keeper<br/>settlePeriod"]
+        TRD["Traders"]
+    end
+
+    subgraph HF["Holdfast contracts"]
+        FLOWS["HoldfastFlows<br/>epoch requests, share pricing,<br/>waterfall, claims<br/>mints hfSTABLE / hfACTIVE<br/>NON-CUSTODIAL"]
+        CBOOK["HoldfastCurator<br/>bond, escrow, policy,<br/>withdrawal timer<br/>NON-CUSTODIAL"]
+        VAULT["HoldfastVault<br/>sole custodian and position owner<br/>rebalance, settlePeriod, unlockCallback<br/>re-checks S + J + E = A"]
+        SETTLE["HoldfastSettlement<br/>stateless engine<br/>grade, cover, plans, reconcile<br/>reads vault via extsload"]
+        LENS["HoldfastLens<br/>stateless views"]
+        HOOK["HoldfastHook<br/>gate adds, reject donate,<br/>boundary trigger, range tracking"]
+    end
+
+    ORACLE["IPriceOracle<br/>MockPriceOracle in this build"]
+
+    subgraph PM["Uniswap v4 PoolManager (singleton)"]
+        subgraph POOL["Curated pool, hooks = HoldfastHook"]
+            VP["Vault position<br/>salt 1, curator range<br/>about 99.9% of capital"]
+            BP["Benchmark position<br/>salt 2, oracle-centred, fixed width<br/>about 0.1% of capital"]
+        end
+        CLAIMS["ERC-6909 claims owned by Vault<br/>idle, pending deposits, payouts,<br/>escrow payable, refunds, bond"]
+        REF["Reference pool<br/>rebalance and benchmark swaps<br/>fixed at construction"]
+    end
+
+    DEP -->|requestDeposit / requestWithdraw / claim| FLOWS
+    CUR -->|rebalance lower, upper| VAULT
+    CUR -->|postBond / policy| CBOOK
+    KEEP -->|settlePeriod| VAULT
+    TRD -->|swap| HOOK
+    HOOK -->|first swap after periodEnd: onBoundary| VAULT
+    VAULT -->|setActiveRange / setPeriod| HOOK
+    FLOWS -->|pullDeposit / recordPayout| VAULT
+    VAULT -->|settleEpoch / mintSeed| FLOWS
+    VAULT -->|authorizeRebalance / recordSettlement / reconciles| CBOOK
+    VAULT -->|gradeFromVault / plan*FromVault / reconcile| SETTLE
+    LENS -.->|extsload reads| VAULT
+    ORACLE -->|latestSqrtPrice, gas-capped read| VAULT
+    VAULT ==>|modifyLiquidity, mint, burn| POOL
+    VAULT ==>|holds| CLAIMS
+    VAULT -->|swap inside same unlock| REF
+    HOOK -.->|beforeAddLiquidity: vault only<br/>beforeDonate: always reverts| POOL
+```
+
+*How to read it:* thick arrows are the only paths that move value (all of them originate in the vault). Thin arrows carry requests, numbers or bookkeeping. Dotted arrows are read-only or gating. The two "NON-CUSTODIAL" books and the stateless engine never hold tokens; the vault moves assets and then re-validates the books before any change commits.
+
+**Diagram B: one settlement, in order (use as a build-up or a second slide beat)**
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as Trader
+    participant H as HoldfastHook
+    participant V as HoldfastVault
+    participant S as HoldfastSettlement
+    participant F as HoldfastFlows
+    participant C as HoldfastCurator
+    participant P as PoolManager
+    participant R as Reference pool
+
+    T->>H: swap (period has ended)
+    H->>V: onBoundary() with gas cap
+    V->>P: read pool state via extsload
+    Note over V: freeze liquidity, ranges, idle,<br/>uncollected fees BEFORE this swap's fees land
+    Note over V: anyone now calls settlePeriod()
+    V->>S: planSettleFromVault(price), gradeFromVault(price)
+    S-->>V: new benchmark range, grade, fee, cover
+    V->>F: settleEpoch(price, D1, vest, A1 + cover)
+    F-->>V: waterfall result, fill ratio, withdraw amount
+    V->>P: unlock: remove liquidity, pay withdrawals in kind
+    V->>R: benchmark re-centre swap, oracle-bounded
+    V->>P: re-add vault and benchmark liquidity
+    V->>F: recordPayout
+    V->>C: recordSettlement (escrow accrue or claw, bond cover)
+    Note over V: open period N+1, then revert unless<br/>S + J + E == A and books reconcile
+```
+
+**Key facts to put on the slide, next to the diagram**
+- **One vault, one pool, one curator.** Scale by deploying more instances.
+- **Custody lives in exactly one place:** two liquidity positions and ERC-6909 claims owned by the vault. No ERC-20 balances sit in the vault between transactions.
+- **Why the split into five contracts:** the vault is at 24,563 B of the 24,576 B EIP-170 limit (13 B margin), which forced settlement maths, epoch logic and curator books into separate contracts (ADR-031a, ADR-034, ADR-035). This makes the design less upgradeable-by-accident too: the engine, curator book and flows book are immutable, with no setters.
+- **Trust boundary:** the settlement engine is trusted for *numbers*, never for *custody*.
 
 **Visual Direction**
-The key slide for a schematic. Reuse the README's layout: PoolManager as a wide container at the top holding two positions (`VAULT_SALT`, `BENCHMARK_SALT`) and a strip "ERC-6909 claims owned by Vault". Below it: Hook ◄► Vault ◄ Oracle. Beside the vault, three satellite boxes (Flows, Curator, Settlement) with a "no custody" tag on each, and a dashed "reference pool" box to the side. Number the arrows 1–4 for one settlement. Use solid borders for custody, dashed for stateless/non-custodial. Simplify: omit Lens, or show it small.
+Use Diagram A as the slide; redraw it in your own style, do not paste the raw Mermaid render. Layout: PoolManager as a wide container across the lower half holding the two positions side by side, the claims strip, and the reference pool as a dashed neighbour. Hook and Vault sit directly above it, with the Vault in the centre and slightly larger. Flows, Curator and Settlement sit left, right and above the Vault with a small "no custody" tag. The oracle is a small box at the far right. Actors sit along the top. Use a single accent for value-moving arrows and grey for the rest. Number the settlement arrows 1 to 4 and use Diagram B as a build-up (reveal the sequence on click) rather than showing it at once, or keep it as a backup slide. Omit the Lens on the slide, or show it small. Keep every label to one short line; the rest is in the script.
 
 **Estimated Speaking Time**
 0:40
